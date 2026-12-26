@@ -38,19 +38,128 @@ export const ITEM_STATUSES = [
 
 export const SPACE_ICONS = ['🏠', '🛏️', '🛋️', '📚', '🍳', '🚪', '👗', '🛁', '📦', '🗄️', '🧰', '💊']
 
+export const PAO_PRESETS = [
+  { value: 0, label: '未设置' },
+  { value: 3, label: '3 个月 (3M)' },
+  { value: 6, label: '6 个月 (6M)' },
+  { value: 9, label: '9 个月 (9M)' },
+  { value: 12, label: '12 个月 (12M)' },
+  { value: 18, label: '18 个月 (18M)' },
+  { value: 24, label: '24 个月 (24M)' }
+]
+
+export const REPEAT_OPTIONS = [
+  { key: 'none', label: '不重复', rrule: '' },
+  { key: 'daily', label: '每天', rrule: 'FREQ=DAILY' },
+  { key: 'weekly', label: '每周', rrule: 'FREQ=WEEKLY' },
+  { key: 'monthly', label: '每月', rrule: 'FREQ=MONTHLY' },
+  { key: 'yearly', label: '每年', rrule: 'FREQ=YEARLY' }
+]
+
+export function getRepeatMeta(key) {
+  return REPEAT_OPTIONS.find(r => r.key === key) || REPEAT_OPTIONS[0]
+}
+
+export function addMonthsIso(isoDate, months) {
+  if (!isoDate || !months || months <= 0) return ''
+  const m = String(isoDate).match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return ''
+  const y = Number(m[1])
+  const mo = Number(m[2]) - 1
+  const d = Number(m[3])
+  const targetTotalMonths = y * 12 + mo + Math.round(Number(months))
+  const targetY = Math.floor(targetTotalMonths / 12)
+  const targetMo = targetTotalMonths % 12
+  const maxDay = new Date(Date.UTC(targetY, targetMo + 1, 0)).getUTCDate()
+  const clampedDay = Math.min(d, maxDay)
+  return `${targetY}-${String(targetMo + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
+}
+
+export function addDaysIso(isoDate, deltaDays) {
+  if (!isoDate) return ''
+  const ts = Date.parse(isoDate)
+  if (!Number.isFinite(ts)) return ''
+  const next = new Date(ts + deltaDays * 86400000)
+  return next.toISOString().slice(0, 10)
+}
+
+export function advanceRepeatDateTime(whenStr, repeatKey, fallbackBaseDate = date()) {
+  if (!repeatKey || repeatKey === 'none') return ''
+  const hasTime = typeof whenStr === 'string' && whenStr.includes('T')
+  const baseDate =
+    typeof whenStr === 'string' && /^\d{4}-\d{2}-\d{2}/.test(whenStr)
+      ? whenStr.slice(0, 10)
+      : fallbackBaseDate
+  const timePart = hasTime ? whenStr.slice(10) : 'T09:00'
+
+  let nextDate = baseDate
+  if (repeatKey === 'daily') nextDate = addDaysIso(baseDate, 1)
+  else if (repeatKey === 'weekly') nextDate = addDaysIso(baseDate, 7)
+  else if (repeatKey === 'monthly') nextDate = addMonthsIso(baseDate, 1)
+  else if (repeatKey === 'yearly') nextDate = addMonthsIso(baseDate, 12)
+  return nextDate ? nextDate + timePart : ''
+}
+
+export function getItemThreshold(item, globalThreshold = 30) {
+  const custom = Number(item?.remindDays)
+  if (Number.isFinite(custom) && custom > 0) return Math.min(365, Math.round(custom))
+  return Math.max(1, Number(globalThreshold) || 30)
+}
+
+/**
+ * Computes effective expiry combining package expiry (`end`) and
+ * Period-After-Opening (`opened` + `openedAt` + `paoMonths`), picking whichever is earlier.
+ */
+export function getEffectiveExpiry(item, globalThreshold = 30) {
+  const packageEnd = item?.end || ''
+  const paoMonths = Number(item?.paoMonths) || 0
+  const paoEnd = item?.opened && item?.openedAt && paoMonths > 0 ? addMonthsIso(item.openedAt, paoMonths) : ''
+
+  let effectiveDate = ''
+  let source = ''
+  if (packageEnd && paoEnd) {
+    if (paoEnd <= packageEnd) {
+      effectiveDate = paoEnd
+      source = 'pao'
+    } else {
+      effectiveDate = packageEnd
+      source = 'package'
+    }
+  } else if (paoEnd) {
+    effectiveDate = paoEnd
+    source = 'pao'
+  } else if (packageEnd) {
+    effectiveDate = packageEnd
+    source = 'package'
+  }
+
+  const threshold = getItemThreshold(item, globalThreshold)
+  const remindDate = effectiveDate ? addDaysIso(effectiveDate, -threshold) : ''
+  return { date: effectiveDate, source, packageEnd, paoEnd, threshold, remindDate }
+}
+
 export function getStatusMeta(statusKey) {
   return ITEM_STATUSES.find(s => s.key === statusKey) || ITEM_STATUSES[0]
 }
 
 export function getEffectiveStatus(item, dueThreshold = 30, baseDate = date()) {
   const raw = item.status || 'normal'
-  if (raw !== 'used' && raw !== 'archived' && item.end) {
-    const d = days(item.end, baseDate)
-    if (d < 0) return { key: 'expired', label: '已过期', badge: '🔴', raw }
-    if (d <= dueThreshold) return { key: 'expiring', label: '即将过期', badge: '🟠', raw }
+  const exp = getEffectiveExpiry(item, dueThreshold)
+  if (raw !== 'used' && raw !== 'archived' && exp.date) {
+    const d = days(exp.date, baseDate)
+    if (d < 0) return { key: 'expired', label: exp.source === 'pao' ? '开封已过期' : '已过期', badge: '🔴', raw, exp }
+    if (d <= exp.threshold) {
+      return {
+        key: 'expiring',
+        label: exp.source === 'pao' ? '开封临期' : '即将过期',
+        badge: '🟠',
+        raw,
+        exp
+      }
+    }
   }
   const meta = getStatusMeta(raw)
-  return { ...meta, raw }
+  return { ...meta, raw, exp }
 }
 
 export function defaultSpaces() {
@@ -212,6 +321,10 @@ export function seedState() {
       fav: k === 0 || k === 2,
       end: k === 1 ? date(12) : k === 7 ? date(5) : '',
       buy: '',
+      opened: false,
+      openedAt: '',
+      paoMonths: k === 1 ? 12 : 0,
+      remindDays: 0,
       qty: 1,
       price: '',
       memo: '',

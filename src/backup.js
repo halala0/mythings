@@ -13,7 +13,9 @@ import {
   createThumbnailBlob,
   dataUrlToBlob,
   date,
-  defaultSpaces
+  defaultSpaces,
+  getEffectiveExpiry,
+  getRepeatMeta
 } from './utils'
 
 const SUPPORTED_BACKUP_VERSIONS = new Set([1, 2, 3])
@@ -416,16 +418,20 @@ export function buildIcsCalendar(state) {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
 
   for (const item of state.items) {
-    if (!item.end) continue
-    const dt = item.end.replace(/-/g, '')
+    const st = item.status || 'normal'
+    if (st === 'used' || st === 'archived') continue
+    const exp = getEffectiveExpiry(item, state.dueThreshold || 30)
+    if (!exp.date) continue
+    const dt = exp.date.replace(/-/g, '')
+    const tag = exp.source === 'pao' ? '[开封到期]' : '[到期]'
     lines.push(
       'BEGIN:VEVENT',
       `UID:mythings-item-${item.id}@local`,
       `DTSTAMP:${stamp}`,
       `DTSTART;VALUE=DATE:${dt}`,
-      `SUMMARY:${escapeIcsText(`[到期] ${item.name}`)}`,
+      `SUMMARY:${escapeIcsText(`${tag} ${item.name}`)}`,
       `LOCATION:${escapeIcsText(item.loc)}`,
-      `DESCRIPTION:${escapeIcsText(`分类：${item.cat}${item.memo ? '\n备注：' + item.memo : ''}`)}`,
+      `DESCRIPTION:${escapeIcsText(`分类：${item.cat}${exp.source === 'pao' ? `\n开封日期：${item.openedAt}（${item.paoMonths}个月）` : ''}${item.memo ? '\n备注：' + item.memo : ''}`)}`,
       'END:VEVENT'
     )
   }
@@ -434,11 +440,13 @@ export function buildIcsCalendar(state) {
     if (note.done || !note.when) continue
     const clean = note.when.replace(/[-:]/g, '') + '00'
     const linked = state.items.find(a => a.id === note.link)
+    const repeat = getRepeatMeta(note.repeat)
     lines.push(
       'BEGIN:VEVENT',
       `UID:mythings-note-${note.id}@local`,
       `DTSTAMP:${stamp}`,
       `DTSTART:${clean}`,
+      ...(repeat.rrule ? [`RRULE:${repeat.rrule}`] : []),
       `SUMMARY:${escapeIcsText(`[备忘] ${note.text}`)}`,
       ...(linked ? [`LOCATION:${escapeIcsText(linked.loc)}`] : []),
       `DESCRIPTION:${escapeIcsText(linked ? `关联物品：${linked.name}` : 'mythings 备忘')}`,

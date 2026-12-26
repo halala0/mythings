@@ -16,14 +16,18 @@ import {
   subscribeSync
 } from './src/db'
 import { openSettingsModal } from './src/settings'
+import { checkAndDispatchNotifications } from './src/notify'
 import { openSpaceFormModal, renderSpacesPage, setActiveSpace } from './src/spaces'
 import {
   DEFAULT_CATS,
   FINISH_KEYS,
   FINISH_NAMES,
   ITEM_STATUSES,
+  PAO_PRESETS,
   PRESET_CAT_INDEX,
   PRESET_NAMES,
+  REPEAT_OPTIONS,
+  advanceRepeatDateTime,
   canvasToBlob,
   createThumbnailBlob,
   dataUrlToBlob,
@@ -31,7 +35,9 @@ import {
   days,
   due,
   esc,
+  getEffectiveExpiry,
   getEffectiveStatus,
+  getRepeatMeta,
   getSpacePath,
   icon,
   timeGreeting
@@ -185,7 +191,11 @@ function matchesCurrentGalleryFilter(item) {
 function sortItems(list) {
   const copy = [...list]
   if (sortBy === 'due') {
-    copy.sort((a, b) => days(a.end) - days(b.end))
+    copy.sort(
+      (a, b) =>
+        days(getEffectiveExpiry(a, state.dueThreshold).date) -
+        days(getEffectiveExpiry(b, state.dueThreshold).date)
+    )
   } else if (sortBy === 'name') {
     copy.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   } else if (sortBy === 'loc') {
@@ -331,15 +341,13 @@ function renderHomeDashboard(soon) {
           soon.length
             ? soon
                 .slice(0, 4)
-                .map(
-                  a => `<div class="entry compact">
+                .map(({ item: a, exp }) => `<div class="entry compact">
                     <button data-show="${a.id}">
                       <img src="${itemImageSrc(a)}">
-                      <span>${esc(a.name)}<small>${esc(a.loc)} · ${a.end}</small></span>
+                      <span>${esc(a.name)}<small>${esc(a.loc)} · ${exp.source === 'pao' ? '开封到期 ' : ''}${exp.date}</small></span>
                     </button>
-                    <span class="danger">${due(a.end)}</span>
-                  </div>`
-                )
+                    <span class="danger">${due(exp.date)}</span>
+                  </div>`)
                 .join('')
             : '<p class="hint">暂无临期或过期物品</p>'
         }
@@ -354,14 +362,17 @@ function renderHomeDashboard(soon) {
           todoNotes.length
             ? todoNotes
                 .slice(0, 4)
-                .map(
-                  n => `<div class="entry compact">
+                .map(n => {
+                  const rep = getRepeatMeta(n.repeat)
+                  return `<div class="entry compact">
                     <button data-note="${n.id}">
-                      <span>○ ${esc(n.text)}<small>${n.when ? esc(n.when.replace('T', ' ')) : '无计划时间'}</small></span>
+                      <span>○ ${esc(n.text)}${
+                        rep.key !== 'none' ? `<em class="repeatBadge">🔁 ${rep.label}</em>` : ''
+                      }<small>${n.when ? esc(n.when.replace('T', ' ')) : '无计划时间'}</small></span>
                     </button>
                     <button class="soft slim" data-toggle="${n.id}">完成</button>
                   </div>`
-                )
+                })
                 .join('')
             : '<p class="hint">没有待办备忘，生活轻松自在</p>'
         }
@@ -646,15 +657,18 @@ function renderNotesSection() {
     </div>`
 
   const rows = filtered
-    .map(
-      n => `<div class="entry">
+    .map(n => {
+      const rep = getRepeatMeta(n.repeat)
+      return `<div class="entry">
         <button data-note="${n.id}">
-          <span class="${n.done ? 'done' : ''}">${esc(n.text)}<small>${n.when ? esc(n.when.replace('T', ' ')) : ''}</small></span>
+          <span class="${n.done ? 'done' : ''}">${esc(n.text)}${
+            rep.key !== 'none' ? `<em class="repeatBadge">🔁 ${rep.label}</em>` : ''
+          }<small>${n.when ? esc(n.when.replace('T', ' ')) : ''}</small></span>
         </button>
         ${findItem(n.link) ? `<button data-show="${n.link}">${esc(findItem(n.link).name)}</button>` : ''}
         <button class="soft" data-toggle="${n.id}">${n.done ? '撤销' : '完成'}</button>
       </div>`
-    )
+    })
     .join('')
 
   $('section').innerHTML =
@@ -684,15 +698,79 @@ function renderNotesSection() {
   }
 }
 
+function renderRemindersPage(soon) {
+  const expired = soon.filter(x => x.diff < 0)
+  const urgent = soon.filter(x => x.diff >= 0 && x.diff <= 7)
+  const upcoming = soon.filter(x => x.diff > 7)
+  const lentDue = state.items
+    .filter(a => a.status === 'lent' && a.returnBy)
+    .map(a => ({ item: a, diff: days(a.returnBy) }))
+    .sort((a, b) => a.diff - b.diff)
+
+  const renderGroup = (title, tone, entries) =>
+    entries.length
+      ? `<div class="reminderGroup ${tone}">
+          <h3>${title}（${entries.length}）</h3>
+          ${entries
+            .map(
+              ({ item: a, exp }) => `<div class="entry">
+                <button data-show="${a.id}">
+                  <img src="${itemImageSrc(a)}">
+                  <span>${esc(a.name)}<small>${esc(a.loc)} · ${
+                    exp.source === 'pao' ? `开封到期 ${exp.date} (${a.paoMonths}M)` : `包装到期 ${exp.date}`
+                  }</small></span>
+                </button>
+                <span class="danger">${due(exp.date)}</span>
+                <button type="button" class="soft slim" data-mark-used="${a.id}" title="标记为已用完并移出过期提醒">已用完</button>
+              </div>`
+            )
+            .join('')}
+        </div>`
+      : ''
+
+  const lentHtml = lentDue.length
+    ? `<div class="reminderGroup lent">
+        <h3>🟡 借出归还跟踪（${lentDue.length}）</h3>
+        ${lentDue
+          .map(
+            ({ item: a }) => `<div class="entry">
+              <button data-show="${a.id}">
+                <img src="${itemImageSrc(a)}">
+                <span>${esc(a.name)}<small>借给 ${esc(a.lentTo || '未填写')} · 预计 ${a.returnBy} 归还</small></span>
+              </button>
+              <span class="danger">${due(a.returnBy)}</span>
+              <button type="button" class="soft slim" data-mark-returned="${a.id}">已归还</button>
+            </div>`
+          )
+          .join('')}
+      </div>`
+    : ''
+
+  const content =
+    renderGroup('🔴 已过期', 'expired', expired) +
+    renderGroup('🟠 7 天内紧急处理', 'urgent', urgent) +
+    renderGroup('🟡 即将到期', 'upcoming', upcoming) +
+    lentHtml
+
+  $('section').innerHTML =
+    content || '<p class="hint">暂无临期、过期或待归还物品</p>'
+}
+
 function render() {
   const { items, notes } = state
   const threshold = state.dueThreshold || 30
   const soon = items
-    .filter(a => {
+    .map(a => {
       const st = a.status || 'normal'
-      return st !== 'used' && st !== 'archived' && a.end && days(a.end) <= threshold
+      if (st === 'used' || st === 'archived') return null
+      const exp = getEffectiveExpiry(a, threshold)
+      if (!exp.date) return null
+      const diff = days(exp.date)
+      if (diff > exp.threshold) return null
+      return { item: a, exp, diff }
     })
-    .sort((a, b) => days(a.end) - days(b.end))
+    .filter(Boolean)
+    .sort((a, b) => a.diff - b.diff)
 
   $('nav').innerHTML = NAV_TABS.map(t => {
     const isActive = String(page) === t.id
@@ -782,18 +860,7 @@ function render() {
       onAddItemInSpace: (spaceId, path) => openEditModal({ spaceId, loc: path })
     })
   } else if (page === 1) {
-    $('section').innerHTML =
-      soon
-        .map(
-          a => `<div class="entry">
-            <button data-show="${a.id}">
-              <img src="${itemImageSrc(a)}">
-              <span>${esc(a.name)}<small>${esc(a.loc)} · ${a.end}</small></span>
-            </button>
-            <span class="danger">${due(a.end)}</span>
-          </div>`
-        )
-        .join('') || '<p class="hint">暂无临期物品</p>'
+    renderRemindersPage(soon)
   } else {
     renderNotesSection()
   }
@@ -849,7 +916,22 @@ function openDetail(a) {
     toast,
     onEdit: item => openEditModal(item),
     onBind: item => openNoteModal({ link: item.id }),
-    onRemove: item => removeItems(x => x.id === item.id, { skipConfirm: true })
+    onRemove: item => removeItems(x => x.id === item.id, { skipConfirm: true }),
+    onMarkOpened: async item => {
+      const todayStr = date()
+      const defaultPao = item.paoMonths > 0 ? item.paoMonths : item.cat === '美妆' ? 12 : 6
+      const next = await commitMutate(
+        latest => ({
+          ...latest,
+          items: latest.items.map(x =>
+            x.id === item.id ? { ...x, opened: true, openedAt: todayStr, paoMonths: defaultPao } : x
+          )
+        }),
+        `已标记今日开封（开封期 ${defaultPao} 个月）`
+      )
+      const updated = next?.items?.find(x => x.id === item.id)
+      if (updated) openDetail(updated)
+    }
   })
 }
 
@@ -949,8 +1031,26 @@ async function openEditModal(a = {}) {
         <summary></summary>
         <div class="row">
           <label>购买日期<input type="date" name="buy" value="${a.buy || ''}"></label>
-          <label>到期日期<input type="date" name="end" value="${a.end || ''}"></label>
+          <label>包装到期日期<input type="date" name="end" value="${a.end || ''}"></label>
         </div>
+        <label class="inlineCheck">
+          <input type="checkbox" name="opened" ${a.opened ? 'checked' : ''}>
+          已开封（化妆品 / 药品 / 食品开封后期限管理 PAO）
+        </label>
+        <div id="paoFields" class="row" ${a.opened || a.paoMonths ? '' : 'hidden'}>
+          <label>开封日期<input type="date" name="openedAt" value="${a.openedAt || ''}"></label>
+          <label>开封后使用期限
+            <select name="paoMonths">
+              ${PAO_PRESETS.map(
+                p => `<option value="${p.value}" ${Number(a.paoMonths || 0) === p.value ? 'selected' : ''}>${p.label}</option>`
+              ).join('')}
+            </select>
+          </label>
+        </div>
+        <label>单品提前提醒天数（留空则跟随全局 ${state.dueThreshold || 30} 天）
+          <input type="number" name="remindDays" min="1" max="365" placeholder="例如 食品填 7、药品填 60" value="${a.remindDays || ''}">
+        </label>
+        <p id="paoPreview" class="scanHelp" style="margin-top:6px"></p>
       </details>
       <details id="moreFields" ${a.qty > 1 || a.price || a.memo || a.hasExtra ? 'open' : ''}>
         <summary>更多信息（数量、价格、备注、附图）</summary>
@@ -999,8 +1099,39 @@ async function openEditModal(a = {}) {
 
   function refreshDates() {
     dates.querySelector('summary').textContent =
-      f.buy.value || f.end.value ? '购买与到期日期（选填）' : '添加购买或到期日期（选填）'
+      f.buy.value || f.end.value || f.opened.checked
+        ? '购买、到期与开封期限（选填）'
+        : '添加购买、到期或开封期限（选填）'
+    const paoPreview = $('#paoPreview')
+    if (paoPreview) {
+      const exp = getEffectiveExpiry(
+        {
+          end: f.end.value,
+          opened: f.opened.checked,
+          openedAt: f.openedAt.value,
+          paoMonths: Number(f.paoMonths.value) || 0,
+          remindDays: Number(f.remindDays.value) || 0
+        },
+        state.dueThreshold || 30
+      )
+      if (exp.date) {
+        paoPreview.textContent = `生效到期日：${exp.date}（${
+          exp.source === 'pao' ? '按开封期限较早' : '按包装到期'
+        }）· 提醒日：${exp.remindDate}`
+      } else {
+        paoPreview.textContent = ''
+      }
+    }
   }
+
+  f.opened.onchange = () => {
+    const paoFields = $('#paoFields')
+    paoFields.hidden = !f.opened.checked && !Number(f.paoMonths.value)
+    if (f.opened.checked && !f.openedAt.value) f.openedAt.value = date()
+    if (f.opened.checked && !Number(f.paoMonths.value)) f.paoMonths.value = '12'
+    refreshDates()
+  }
+  f.openedAt.oninput = f.paoMonths.onchange = f.remindDays.oninput = refreshDates
 
   f.spaceId.onchange = () => {
     if (f.spaceId.value) {
@@ -1052,7 +1183,7 @@ async function openEditModal(a = {}) {
     refreshDates()
   }
 
-  dates.open = Boolean(a.buy || a.end)
+  dates.open = Boolean(a.buy || a.end || a.opened || a.paoMonths || a.remindDays)
   refreshDates()
 
   function update() {
@@ -1332,6 +1463,10 @@ async function openEditModal(a = {}) {
       cat: data.cat,
       buy: data.buy || '',
       end: data.end || '',
+      opened: f.opened.checked,
+      openedAt: f.opened.checked ? data.openedAt || date() : data.openedAt || '',
+      paoMonths: Math.max(0, Math.round(Number(data.paoMonths) || 0)),
+      remindDays: Math.max(0, Math.round(Number(data.remindDays) || 0)),
       qty: Math.max(1, Math.round(Number(data.qty) || 1)),
       price: data.price !== '' ? String(data.price).trim() : '',
       memo: String(data.memo || '').trim(),
@@ -1393,11 +1528,21 @@ async function openEditModal(a = {}) {
 }
 
 function openNoteModal(n = {}) {
+  const currentRepeat = n.repeat || 'none'
   openModal(
     n.id ? '编辑备忘' : '新建备忘',
     `<form>
       <label>记得做什么<input name="task" required maxlength="160" value="${esc(n.text)}"></label>
-      <label>计划时间<input type="datetime-local" name="when" value="${n.when || ''}"></label>
+      <div class="row">
+        <label>计划时间<input type="datetime-local" name="when" value="${n.when || ''}"></label>
+        <label>重复周期
+          <select name="repeat">
+            ${REPEAT_OPTIONS.map(
+              r => `<option value="${r.key}" ${currentRepeat === r.key ? 'selected' : ''}>${r.label}</option>`
+            ).join('')}
+          </select>
+        </label>
+      </div>
       <label>关联物品
         <select name="link">
           <option value="0">不关联</option>
@@ -1445,6 +1590,7 @@ function openNoteModal(n = {}) {
       id: n.id || Date.now() + Math.floor(Math.random() * 1000),
       text,
       when: f.when.value,
+      repeat: f.repeat.value || 'none',
       link: Number(f.link.value),
       done: Boolean(n.done)
     }
@@ -1559,33 +1705,121 @@ document.addEventListener('click', e => {
       '',
       { keepModal: true }
     )
+  } else if (d.markUsed !== undefined) {
+    const id = Number(d.markUsed)
+    const prevStatus = findItem(id)?.status || 'normal'
+    commitMutate(
+      latest => ({
+        ...latest,
+        items: latest.items.map(a => (a.id === id ? { ...a, status: 'used' } : a))
+      }),
+      '已标记为「已用完」',
+      {
+        keepModal: true,
+        undoAction: () =>
+          commitMutate(
+            latest => ({
+              ...latest,
+              items: latest.items.map(a => (a.id === id ? { ...a, status: prevStatus } : a))
+            }),
+            '已撤销状态修改'
+          )
+      }
+    )
+  } else if (d.markReturned !== undefined) {
+    const id = Number(d.markReturned)
+    const prev = findItem(id)
+    commitMutate(
+      latest => ({
+        ...latest,
+        items: latest.items.map(a =>
+          a.id === id ? { ...a, status: 'normal', lentTo: '', returnBy: '' } : a
+        )
+      }),
+      '已标记为归还',
+      {
+        keepModal: true,
+        undoAction: () =>
+          prev
+            ? commitMutate(
+                latest => ({
+                  ...latest,
+                  items: latest.items.map(a =>
+                    a.id === id
+                      ? { ...a, status: 'lent', lentTo: prev.lentTo, returnBy: prev.returnBy }
+                      : a
+                  )
+                }),
+                '已恢复借出状态'
+              )
+            : null
+      }
+    )
   } else if (d.note !== undefined) {
     openNoteModal(state.notes.find(n => n.id === Number(d.note)))
   } else if (d.toggle !== undefined) {
     const id = Number(d.toggle)
-    commitMutate(
-      latest => ({
-        ...latest,
-        notes: latest.notes.map(n => (n.id === id ? { ...n, done: !n.done } : n))
-      }),
-      '',
-      { keepModal: true }
-    )
+    const target = state.notes.find(n => n.id === id)
+    if (target && !target.done && target.repeat && target.repeat !== 'none') {
+      const nextWhen = advanceRepeatDateTime(target.when, target.repeat)
+      const nextId = Date.now() + Math.floor(Math.random() * 1000) + 1
+      const nextNote = {
+        ...target,
+        id: nextId,
+        done: false,
+        when: nextWhen
+      }
+      commitMutate(
+        latest => ({
+          ...latest,
+          notes: [
+            nextNote,
+            ...latest.notes.map(n => (n.id === id ? { ...n, done: true } : n))
+          ]
+        }),
+        `已完成，已生成下次重复备忘（${nextWhen.replace('T', ' ')}）`,
+        {
+          keepModal: true,
+          undoAction: () =>
+            commitMutate(
+              latest => ({
+                ...latest,
+                notes: latest.notes
+                  .filter(n => n.id !== nextId)
+                  .map(n => (n.id === id ? { ...n, done: false } : n))
+              }),
+              '已撤销本次完成'
+            )
+        }
+      )
+    } else {
+      commitMutate(
+        latest => ({
+          ...latest,
+          notes: latest.notes.map(n => (n.id === id ? { ...n, done: !n.done } : n))
+        }),
+        '',
+        { keepModal: true }
+      )
+    }
   }
 })
 
 let today = date()
 setInterval(() => {
-  if (state && date() !== today) {
+  if (!state) return
+  if (date() !== today) {
     today = date()
     render()
   }
+  checkAndDispatchNotifications(state)
 }, 30000)
 
 loadAndMigrateState()
   .then(loaded => {
     state = loaded
     render()
+    checkAndDispatchNotifications(state)
   })
   .catch(() => {
     main.textContent = '请允许浏览器使用本地存储后重试'

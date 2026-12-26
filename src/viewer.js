@@ -8,6 +8,7 @@ import {
   days,
   due,
   esc,
+  getEffectiveExpiry,
   getEffectiveStatus,
   getStatusMeta,
   icon,
@@ -40,7 +41,8 @@ export function itemImageSrc(a, preferFull = false) {
 export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
   const cls = a.hasPhoto ? (a.useCut && a.hasCut ? 'photo cut' : 'photo') : ''
   const rawStatus = a.status || 'normal'
-  const showDue = rawStatus !== 'used' && rawStatus !== 'archived' && a.end && days(a.end) <= dueThreshold
+  const exp = getEffectiveExpiry(a, dueThreshold)
+  const showDue = rawStatus !== 'used' && rawStatus !== 'archived' && exp.date && days(exp.date) <= exp.threshold
   const statusMeta = getStatusMeta(rawStatus)
   const statusPill =
     rawStatus !== 'normal'
@@ -48,8 +50,13 @@ export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
           rawStatus === 'lent' && a.lentTo ? `借给 ${esc(a.lentTo)}` : statusMeta.label
         }</span>`
       : ''
+  const dueText = showDue
+    ? exp.source === 'pao'
+      ? `开封·${due(exp.date)}`
+      : due(exp.date)
+    : ''
   return `<div class="art"><img alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
-    showDue ? `<span class="badge">${due(a.end)}</span>` : ''
+    showDue ? `<span class="badge">${dueText}</span>` : ''
   }</div>`
 }
 
@@ -79,12 +86,13 @@ export function bindShine(el, motion, allowTouch = false) {
 }
 
 export function openCardViewer(a, ctx) {
-  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove } = ctx
+  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove, onMarkOpened } = ctx
   const serial = String(a.id).padStart(4, '0')
   const notes = state.notes.filter(n => n.link === a.id)
   const number = `<div class="serial"><b>✦</b> #${serial}</div>`
   const finishIdx = Math.max(0, FINISH_KEYS.indexOf(a.finish || 'prism'))
   const eff = getEffectiveStatus(a, state.dueThreshold || 30)
+  const exp = eff.exp
   const rawMeta = getStatusMeta(a.status || 'normal')
 
   let statusText = `${eff.badge} ${eff.label}`
@@ -99,8 +107,20 @@ export function openCardViewer(a, ctx) {
     ['存放位置', a.loc],
     ['分类', a.cat],
     ['购买日期', a.buy || '未填写'],
-    ['到期日期', a.end ? `${a.end} · ${due(a.end)}` : '未设置']
+    ['包装到期', a.end ? `${a.end} · ${due(a.end)}` : '未设置']
   ]
+  if (a.opened || a.paoMonths > 0) {
+    const openDesc = a.opened
+      ? `已开封（${a.openedAt || '未填日期'}${a.paoMonths ? ` · ${a.paoMonths}个月 → ${exp.paoEnd}` : ''}）`
+      : `未开封${a.paoMonths ? `（开封后可用 ${a.paoMonths} 个月）` : ''}`
+    fields.push(['开封管理', openDesc])
+  }
+  if (exp.date) {
+    fields.push([
+      '生效到期',
+      `${exp.date}（${exp.source === 'pao' ? '按开封期较早' : '按包装期'} · 提醒日 ${exp.remindDate}）`
+    ])
+  }
   if (a.qty && Number(a.qty) > 1) fields.push(['数量', `${a.qty}`])
   if (a.price !== '' && a.price != null) fields.push(['购入价格', `¥${a.price}`])
   if (a.memo) fields.push(['备注', a.memo])
@@ -149,6 +169,7 @@ export function openCardViewer(a, ctx) {
             </div>
             <div class="row between actions">
               <button id="edit">编辑物品</button>
+              ${!a.opened && onMarkOpened ? '<button id="markOpened">标记开封</button>' : ''}
               <button id="bind">关联备忘</button>
               <button class="danger" id="remove">删除</button>
             </div>
@@ -189,6 +210,8 @@ export function openCardViewer(a, ctx) {
   }
 
   modal.querySelector('#edit').onclick = () => onEdit(a)
+  const markOpenedBtn = modal.querySelector('#markOpened')
+  if (markOpenedBtn) markOpenedBtn.onclick = () => onMarkOpened(a)
   modal.querySelector('#bind').onclick = () => onBind(a)
   modal.querySelector('#remove').onclick = () => onRemove(a)
 

@@ -225,7 +225,41 @@ const fs = require('fs')
     await p.waitForSelector('text=旧版卡片')
     assert.equal(await p.locator('.card').count(), 2)
 
-    // 7. Test 3D viewer zoom & reset controls on preset model
+    // 7. Test v1.4 PAO opening-date management + tiered reminders + mark used/returned
+    await p.locator('nav [data-page="0"]').click()
+    await p.locator('[data-show="1"]').first().click()
+    await p.locator('#flip').click()
+    await p.locator('#edit').click()
+    await p.click('#dates summary')
+    await p.fill('[name=end]', '2028-12-01')
+    await p.check('[name=opened]')
+    await p.fill('[name=openedAt]', '2026-10-01')
+    await p.selectOption('[name=paoMonths]', '3')
+    await p.waitForSelector('#paoPreview:has-text("2027-01-01")')
+    await p.click('[type=submit]')
+
+    // Verify PAO item appears in tiered reminders page and can be marked used
+    await p.locator('nav [data-page="1"]').click()
+    await p.waitForSelector('.reminderGroup.urgent:has-text("旧版卡片")')
+    await p.locator('[data-mark-used="1"]').click()
+    await p.waitForSelector('.undoBtn')
+    await p.locator('.undoBtn').click()
+    await p.waitForSelector('.reminderGroup.urgent:has-text("旧版卡片")')
+
+    // 8. Test v1.4 Repeating memo: completing spawns next occurrence automatically
+    await p.locator('nav [data-page="2"]').click()
+    await p.locator('#add').click()
+    await p.fill('[name=task]', '更换净水器滤芯')
+    await p.fill('[name=when]', '2026-12-26T10:00')
+    await p.selectOption('[name=repeat]', 'monthly')
+    await p.locator('form [type=submit]').click()
+    await p.waitForSelector('.repeatBadge:has-text("每月")')
+    await p.locator('.entry:has-text("更换净水器滤芯") [data-toggle]').first().click()
+    await p.waitForSelector('#toast:has-text("2027-01-26 10:00")')
+    await p.waitForSelector('text=2027-01-26 10:00')
+
+    // 9. Test 3D viewer zoom & reset controls on preset model
+    await p.locator('nav [data-page="0"]').click()
     await p.locator('[data-show="2"]').first().click()
     await p.waitForSelector('canvas')
     await p.waitForSelector('#viewTools:not([hidden])')
@@ -235,7 +269,7 @@ const fs = require('fs')
     await p.click('#close')
 
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 + v1.3 features passed')
+    console.log('all v1.2 + v1.3 + v1.4 features passed')
   } finally {
     await b.close()
   }

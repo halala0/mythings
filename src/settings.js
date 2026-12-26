@@ -13,6 +13,12 @@ import {
   restoreFromRollback
 } from './db'
 import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
+import {
+  getNotificationPermission,
+  isNotificationSupported,
+  requestNotificationPermission,
+  sendTestNotification
+} from './notify'
 import { DEFAULT_CATS, date, esc, formatBytes } from './utils'
 
 export function openBackupPreviewModal(incoming, mode, ctx) {
@@ -105,13 +111,33 @@ export function openSettingsModal(ctx) {
       </section>
 
       <section class="settingGroup">
-        <h3>到期提醒阈值</h3>
+        <h3>到期提醒阈值与桌面通知</h3>
         <div class="row">
-          <label>提前提醒天数
+          <label>全局提前提醒天数（单品可单独覆盖）
             <input type="number" id="dueDays" min="1" max="365" value="${state.dueThreshold || 30}">
           </label>
           <button type="button" class="soft" id="saveDueDays" style="align-self:flex-end;height:42px">保存</button>
         </div>
+        <label class="inlineCheck">
+          <input type="checkbox" id="toggleNotify" ${state.notificationsEnabled ? 'checked' : ''} ${
+            isNotificationSupported() ? '' : 'disabled'
+          }>
+          开启浏览器桌面提醒通知（应用打开期间自动推送临期与到期备忘）
+        </label>
+        <p class="scanHelp" id="notifyStatus">${
+          !isNotificationSupported()
+            ? '当前以 file:// 打开，浏览器限制通知 API；通过「启动mythings.cmd」打开 127.0.0.1 后即可开启。'
+            : getNotificationPermission() === 'denied'
+            ? '浏览器已拒绝通知权限，请在地址栏左侧站点设置中手动允许。'
+            : state.notificationsEnabled && getNotificationPermission() === 'granted'
+            ? '桌面提醒已开启 ✓（关闭浏览器后暂不推送，移动端离线推送将在独立 App 版提供）'
+            : '开启后可在页面运行时弹出系统通知。'
+        }</p>
+        ${
+          isNotificationSupported()
+            ? '<div class="row wrapRow"><button type="button" class="soft slim" id="testNotify">发送测试通知</button></div>'
+            : ''
+        }
       </section>
 
       <section class="settingGroup">
@@ -192,6 +218,38 @@ export function openSettingsModal(ctx) {
     await onMutate(latest => ({ ...latest, dueThreshold: val }), `已设置提前 ${val} 天提醒`, {
       keepModal: true
     })
+  }
+
+  const toggleNotify = modal.querySelector('#toggleNotify')
+  if (toggleNotify) {
+    toggleNotify.onchange = async () => {
+      const want = toggleNotify.checked
+      if (want) {
+        const perm = await requestNotificationPermission()
+        if (perm !== 'granted') {
+          toggleNotify.checked = false
+          toast('未获得浏览器通知权限')
+          return
+        }
+      }
+      await onMutate(
+        latest => ({ ...latest, notificationsEnabled: want }),
+        want ? '已开启桌面提醒通知' : '已关闭桌面提醒通知',
+        { keepModal: true }
+      )
+    }
+  }
+  const testNotifyBtn = modal.querySelector('#testNotify')
+  if (testNotifyBtn) {
+    testNotifyBtn.onclick = async () => {
+      const perm = await requestNotificationPermission()
+      if (perm !== 'granted') {
+        toast('请先允许浏览器通知权限')
+        return
+      }
+      sendTestNotification()
+      toast('已发送测试通知')
+    }
   }
 
   modal.querySelector('#exportBackup').onclick = async () => {

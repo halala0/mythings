@@ -1,6 +1,7 @@
 import {
   DEFAULT_CATS,
   ITEM_STATUSES,
+  REPEAT_OPTIONS,
   createThumbnailBlob,
   dataUrlToBlob,
   defaultSpaces,
@@ -19,6 +20,7 @@ const urlCache = new Map() // key -> objectURL
 const syncListeners = new Set()
 
 const VALID_STATUS_KEYS = new Set(ITEM_STATUSES.map(s => s.key))
+const VALID_REPEAT_KEYS = new Set(REPEAT_OPTIONS.map(r => r.key))
 
 function reqPromise(req) {
   return new Promise((resolve, reject) => {
@@ -222,6 +224,10 @@ export function normalizeState(raw) {
         memo: item.memo ?? '',
         buy: item.buy || '',
         end: item.end || '',
+        opened: Boolean(item.opened),
+        openedAt: String(item.openedAt || ''),
+        paoMonths: Math.max(0, Math.min(120, Math.round(Number(item.paoMonths) || 0))),
+        remindDays: Math.max(0, Math.min(365, Math.round(Number(item.remindDays) || 0))),
         hasPhoto: Boolean(item.hasPhoto || item.photo),
         hasCut: Boolean(item.hasCut || item.cut),
         hasExtra: Boolean(item.hasExtra),
@@ -229,7 +235,12 @@ export function normalizeState(raw) {
         photoRev: Number(item.photoRev) || 0
       }))
     : []
-  const notes = Array.isArray(raw.notes) ? raw.notes : []
+  const notes = Array.isArray(raw.notes)
+    ? raw.notes.map(n => ({
+        ...n,
+        repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none'
+      }))
+    : []
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
     version: 3,
@@ -237,6 +248,7 @@ export function normalizeState(raw) {
     next: Math.max(Number(raw.next) || 1, maxId + 1),
     categories,
     dueThreshold,
+    notificationsEnabled: Boolean(raw.notificationsEnabled),
     spaces,
     items,
     notes

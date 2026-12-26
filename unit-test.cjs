@@ -26,7 +26,10 @@ const {
   defaultSpaces,
   getSpacePath,
   itemBelongsToSpace,
-  getEffectiveStatus
+  getEffectiveStatus,
+  addMonthsIso,
+  getEffectiveExpiry,
+  advanceRepeatDateTime
 } = loadEsm('src/utils.js')
 const {
   validateBackupData,
@@ -105,6 +108,57 @@ test('space tree path, subtree matching and effective item status', () => {
   // Used/archived items should not trigger expiring/expired status
   assert.equal(getEffectiveStatus({ status: 'used', end: '2026-12-20' }, 30, '2026-12-26').key, 'used')
   assert.equal(getEffectiveStatus({ status: 'lent', end: '' }, 30, '2026-12-26').key, 'lent')
+})
+
+test('PAO opening-date expiry picks earlier date and clamps month-end properly', () => {
+  assert.equal(addMonthsIso('2026-01-31', 1), '2026-02-28')
+  assert.equal(addMonthsIso('2028-01-31', 1), '2028-02-29')
+  assert.equal(addMonthsIso('2026-12-01', 12), '2027-12-01')
+
+  // Cosmetics scenario: package expires 2028-10-01, opened 2026-12-01 with 12M PAO -> 2027-12-01 wins
+  const serum = {
+    buy: '2026-10-01',
+    end: '2028-10-01',
+    opened: true,
+    openedAt: '2026-12-01',
+    paoMonths: 12,
+    remindDays: 30
+  }
+  const exp = getEffectiveExpiry(serum, 30)
+  assert.equal(exp.date, '2027-12-01')
+  assert.equal(exp.source, 'pao')
+  assert.equal(exp.remindDate, '2027-11-01')
+
+  // When package expires sooner than PAO, package wins
+  const nearPackage = {
+    end: '2027-02-01',
+    opened: true,
+    openedAt: '2026-12-01',
+    paoMonths: 12
+  }
+  const exp2 = getEffectiveExpiry(nearPackage, 30)
+  assert.equal(exp2.date, '2027-02-01')
+  assert.equal(exp2.source, 'package')
+})
+
+test('repeating memos advance dates accurately and export ICS RRULE', () => {
+  assert.equal(advanceRepeatDateTime('2026-12-26T09:30', 'daily'), '2026-12-27T09:30')
+  assert.equal(advanceRepeatDateTime('2026-12-26T09:30', 'weekly'), '2027-01-02T09:30')
+  assert.equal(advanceRepeatDateTime('2026-01-31T08:00', 'monthly'), '2026-02-28T08:00')
+  assert.equal(advanceRepeatDateTime('2026-12-26T09:30', 'yearly'), '2027-12-26T09:30')
+
+  const ics = buildIcsCalendar({
+    dueThreshold: 30,
+    items: [
+      { id: 1, name: '保湿精华', loc: '梳妆台', cat: '美妆', end: '2028-10-01', opened: true, openedAt: '2026-12-01', paoMonths: 12 }
+    ],
+    notes: [
+      { id: 9, text: '更换净水器滤芯', when: '2027-01-01T10:00', repeat: 'monthly', link: 0, done: false }
+    ]
+  })
+  assert.match(ics, /SUMMARY:\[开封到期\] 保湿精华/)
+  assert.match(ics, /DTSTART;VALUE=DATE:20271201/)
+  assert.match(ics, /RRULE:FREQ=MONTHLY/)
 })
 
 test('strict backup validation rejects wrong versions, incomplete items, and tampered counts', () => {
