@@ -41,6 +41,8 @@ const { computeAchievements, getAlbumTheme } = loadEsm('src/achievements.js')
 const { answerInventoryQuery, isNaturalLanguageQuery } = loadEsm('src/nlsearch.js')
 const { extractJsonObject, normalizeCloudResult, sanitizeAiConfigForBackup } = loadEsm('src/cloudai.js')
 const { buildNotificationSchedule } = loadEsm('src/native.js')
+const { mergeSyncStates, sanitizeSyncConfigForBackup } = loadEsm('src/sync.js')
+const { mergeFamilyBundleIntoState, validateFamilyShareBundle } = loadEsm('src/family.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -374,4 +376,83 @@ test('notification schedule builds upcoming expiry, PAO, lent return and repeati
   assert.ok(schedule.some(e => e.kind === 'expiry' && e.body.includes('感冒药') && e.title.includes('💊')))
   assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('阿华')))
   assert.ok(schedule.some(e => e.kind === 'note' && e.repeat === 'monthly'))
+})
+
+test('LWW bidirectional sync merges concurrent edits and respects tombstones without overwriting', () => {
+  const local = {
+    version: 3,
+    next: 5,
+    categories: ['数码', '日用'],
+    spaces: defaultSpaces(),
+    family: { name: '我的家', activeMember: '我', members: ['我'] },
+    tombstones: { items: { 'uid-deleted-on-local': '2026-12-26T12:00:00.000Z' }, notes: {} },
+    items: [
+      { id: 1, uid: 'uid-shared', name: '旧名称', loc: '书房', cat: '数码', updatedAt: '2026-12-26T08:00:00.000Z' },
+      { id: 2, uid: 'uid-local-only', name: '本地新增', loc: '客厅', cat: '日用', updatedAt: '2026-12-26T10:00:00.000Z' }
+    ],
+    notes: [{ id: 10, uid: 'n-local', text: '本地备忘', done: false, link: 2, updatedAt: '2026-12-26T10:00:00.000Z' }]
+  }
+
+  const remote = {
+    categories: ['数码', '美妆'],
+    spaces: [],
+    family: { members: ['我', '家人'] },
+    tombstones: { items: {}, notes: {} },
+    items: [
+      { id: 9, uid: 'uid-shared', name: '远端更新名称', loc: '卧室', cat: '数码', updatedAt: '2026-12-26T11:00:00.000Z' },
+      { id: 10, uid: 'uid-deleted-on-local', name: '已删物品', loc: '玄关', cat: '日用', updatedAt: '2026-12-26T09:00:00.000Z' },
+      { id: 11, uid: 'uid-remote-only', name: '手机新增防晒霜', loc: '梳妆台', cat: '美妆', updatedAt: '2026-12-26T11:30:00.000Z' }
+    ],
+    notes: [{ id: 20, uid: 'n-remote', text: '远端备忘', done: false, link: 11, updatedAt: '2026-12-26T11:30:00.000Z' }]
+  }
+
+  const { state: merged, stats } = mergeSyncStates(local, remote)
+  assert.equal(stats.addedItems, 1)
+  assert.equal(stats.updatedItems, 1)
+  assert.ok(merged.items.some(i => i.uid === 'uid-shared' && i.name === '远端更新名称' && i.id === 1))
+  assert.ok(merged.items.some(i => i.uid === 'uid-local-only'))
+  assert.ok(merged.items.some(i => i.uid === 'uid-remote-only'))
+  assert.equal(merged.items.some(i => i.uid === 'uid-deleted-on-local'), false)
+  assert.equal(merged.notes.length, 2)
+  assert.ok(merged.family.members.includes('家人'))
+
+  const cleanCfg = sanitizeSyncConfigForBackup({ mode: 'webdav', url: 'https://dav.test', username: 'u', password: 'secret', token: 'tok' })
+  assert.equal(cleanCfg.password, '')
+  assert.equal(cleanCfg.token, '')
+})
+
+test('family share merge is idempotent by uid and protects local private items', () => {
+  const local = seedState()
+  local.items[0].uid = 'uid-priv'
+  local.items[0].shared = false
+  local.items[0].name = '我的私密日记'
+
+  const bundle = validateFamilyShareBundle({
+    format: 'mythings-family-share',
+    version: 1,
+    familyName: '温馨之家',
+    sharedBy: '妈妈',
+    members: ['妈妈'],
+    spaces: [],
+    categories: ['日用'],
+    items: [
+      { id: 1, uid: 'uid-priv', name: '尝试覆盖私密项', loc: '客厅', cat: '日用', updatedAt: '2027-01-01T00:00:00.000Z' },
+      { id: 2, uid: 'uid-mom-tea', name: '龙井茶叶', loc: '客厅 · 储物柜', cat: '日用', updatedAt: '2026-12-26T10:00:00.000Z' }
+    ],
+    notes: []
+  })
+
+  const first = mergeFamilyBundleIntoState(local, bundle)
+  assert.equal(first.stats.added, 1)
+  assert.equal(first.state.items.find(i => i.uid === 'uid-priv').name, '我的私密日记')
+  assert.equal(first.state.items.filter(i => i.uid === 'uid-mom-tea').length, 1)
+
+  // Re-importing the exact same bundle with newer timestamp updates in place without creating duplicates
+  bundle.items[1].loc = '厨房 · 橱柜'
+  bundle.items[1].updatedAt = '2026-12-26T15:00:00.000Z'
+  const second = mergeFamilyBundleIntoState(first.state, bundle)
+  assert.equal(second.stats.added, 0)
+  assert.equal(second.stats.updated, 1)
+  assert.equal(second.state.items.filter(i => i.uid === 'uid-mom-tea').length, 1)
+  assert.equal(second.state.items.find(i => i.uid === 'uid-mom-tea').loc, '厨房 · 橱柜')
 })

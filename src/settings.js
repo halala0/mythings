@@ -7,6 +7,12 @@ import {
   parseAndPreviewBackup,
   triggerDownload
 } from './backup'
+import {
+  buildFamilyShareBundle,
+  defaultFamilyShareFilename,
+  importFamilyShareText
+} from './family'
+import { DEFAULT_SYNC_CONFIG, runBidirectionalSync } from './sync'
 import { DEFAULT_AI_CONFIG } from './cloudai'
 import { clearAllMeshes, getRollbackInfo, getStorageStats, restoreFromRollback } from './db'
 import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
@@ -86,6 +92,10 @@ export function openSettingsModal(ctx) {
   const isFileOrigin = location.protocol === 'file:'
   const album = state.album || { title: '我的收藏', subtitle: '把日常物品变成可把玩的 3D 闪卡', cover: 'aurora' }
   const ai = { ...DEFAULT_AI_CONFIG, ...(state.aiConfig || {}) }
+  const sync = { ...DEFAULT_SYNC_CONFIG, ...(state.syncConfig || {}) }
+  const family = state.family || { name: '我的家', activeMember: '我', members: ['我', '家人'] }
+  const sharedCount = state.items.filter(i => i.shared !== false).length
+  const privateCount = state.items.length - sharedCount
 
   openModal(
     '数据与设置',
@@ -197,6 +207,60 @@ export function openSettingsModal(ctx) {
         <div class="row">
           <input id="newCatInput" maxlength="20" placeholder="输入新分类名称，例如 书籍、服饰">
           <button type="button" class="soft" id="addCatBtn" style="flex-shrink:0">添加</button>
+        </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>☁️ 云端备份与多设备双向同步</h3>
+        <p class="scanHelp">支持 WebDAV（坚果云 / Nextcloud / 群晖 NAS）、本机局域网中枢或自定义 HTTP 端点。采用时间戳 + 删除墓碑双向合并，避免覆盖另一台设备的修改。${
+          sync.lastSyncAt ? `上次同步：${new Date(sync.lastSyncAt).toLocaleString('zh-CN')}` : ''
+        }</p>
+        <label>同步方式
+          <select id="syncModeSelect">
+            <option value="lan" ${sync.mode === 'lan' ? 'selected' : ''}>本机 / 局域网私有中枢 (/sync/snapshot)</option>
+            <option value="webdav" ${sync.mode === 'webdav' ? 'selected' : ''}>WebDAV 云盘（坚果云 / Nextcloud / NAS）</option>
+            <option value="custom" ${sync.mode === 'custom' ? 'selected' : ''}>自定义 HTTP JSON 接口</option>
+          </select>
+        </label>
+        <label>同步地址 URL
+          <input id="syncUrl" type="url" placeholder="http://127.0.0.1:47831/sync/snapshot" value="${esc(sync.url)}">
+        </label>
+        <div id="webdavFields" class="row wrapRow" ${sync.mode === 'webdav' ? '' : 'hidden'}>
+          <label>账号<input id="syncUser" value="${esc(sync.username)}"></label>
+          <label>应用密码<input id="syncPass" type="password" value="${esc(sync.password)}"></label>
+        </div>
+        <div id="tokenField" ${sync.mode === 'webdav' ? 'hidden' : ''}>
+          <label>访问令牌 Token（局域网留空自动读取本机密钥）
+            <input id="syncToken" type="password" placeholder="选填 Bearer Token" value="${esc(sync.token)}">
+          </label>
+        </div>
+        <div class="row wrapRow">
+          <button type="button" class="soft slim" id="saveSyncConfig">保存同步配置</button>
+          <button type="button" class="primary slim" id="runSyncNow">🔄 立即双向同步</button>
+        </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>👨‍👩‍👧 家庭共享与成员管理</h3>
+        <p class="scanHelp">当前共 ${sharedCount} 件家庭共享物品、${privateCount} 件个人私密物品。导出共享包会自动剔除所有私密物品，家人导入时按全局 ID 幂等合并、绝不重复。</p>
+        <div class="row wrapRow">
+          <label>家庭名称<input id="familyNameInput" maxlength="24" value="${esc(family.name)}"></label>
+          <label>当前默认归属成员
+            <select id="activeMemberSelect">
+              ${family.members
+                .map(m => `<option value="${esc(m)}" ${family.activeMember === m ? 'selected' : ''}>${esc(m)}</option>`)
+                .join('')}
+            </select>
+          </label>
+        </div>
+        <div class="tagList" id="memberList"></div>
+        <div class="row">
+          <input id="newMemberInput" maxlength="16" placeholder="添加家庭成员，例如 妈妈、伴侣">
+          <button type="button" class="soft" id="addMemberBtn" style="flex-shrink:0">添加</button>
+        </div>
+        <div class="row wrapRow">
+          <button type="button" class="primary slim" id="exportFamilyShare">导出家庭共享包 (.json)</button>
+          <button type="button" class="soft slim" id="importFamilyShare">导入家人共享包</button>
         </div>
       </section>
 
@@ -430,6 +494,146 @@ export function openSettingsModal(ctx) {
       '外观与收藏册封面已更新',
       { keepModal: true }
     )
+  }
+
+  const syncModeSel = modal.querySelector('#syncModeSelect')
+  const webdavFields = modal.querySelector('#webdavFields')
+  const tokenField = modal.querySelector('#tokenField')
+  syncModeSel.onchange = () => {
+    webdavFields.hidden = syncModeSel.value !== 'webdav'
+    tokenField.hidden = syncModeSel.value === 'webdav'
+  }
+  const readSyncForm = () => ({
+    mode: syncModeSel.value,
+    url: modal.querySelector('#syncUrl').value.trim(),
+    username: modal.querySelector('#syncUser').value.trim(),
+    password: modal.querySelector('#syncPass').value,
+    token: modal.querySelector('#syncToken').value.trim(),
+    lastSyncAt: getState().syncConfig?.lastSyncAt || ''
+  })
+  modal.querySelector('#saveSyncConfig').onclick = async () => {
+    const cfg = readSyncForm()
+    await onMutate(latest => ({ ...latest, syncConfig: cfg }), '同步配置已保存', { keepModal: true })
+  }
+  modal.querySelector('#runSyncNow').onclick = async () => {
+    const btn = modal.querySelector('#runSyncNow')
+    const cfg = readSyncForm()
+    btn.disabled = true
+    btn.textContent = '同步中…'
+    try {
+      const res = await runBidirectionalSync(getState(), cfg)
+      const st = res.stats
+      onStateReplaced(
+        res.state,
+        res.createdRemote
+          ? '首次同步完成，已上传本机快照'
+          : `同步完成：新增 ${st.addedItems} 件、更新 ${st.updatedItems} 件、备忘 +${st.addedNotes}`
+      )
+    } catch (e) {
+      toast('同步失败：' + e.message)
+      btn.disabled = false
+      btn.textContent = '🔄 立即双向同步'
+    }
+  }
+
+  const renderMembers = () => {
+    const cur = getState().family || { name: '我的家', activeMember: '我', members: ['我', '家人'] }
+    const list = modal.querySelector('#memberList')
+    const sel = modal.querySelector('#activeMemberSelect')
+    if (list) {
+      list.innerHTML = cur.members
+        .map(
+          m => `<span class="tag">${esc(m)}${
+            cur.members.length > 1
+              ? `<button type="button" class="tagDel" data-del-member="${esc(m)}" aria-label="移除成员 ${esc(m)}">×</button>`
+              : ''
+          }</span>`
+        )
+        .join('')
+      list.querySelectorAll('[data-del-member]').forEach(btn => {
+        btn.onclick = async () => {
+          const target = btn.dataset.delMember
+          await onMutate(
+            latest => {
+              const nextMembers = latest.family.members.filter(m => m !== target)
+              return {
+                ...latest,
+                family: {
+                  ...latest.family,
+                  members: nextMembers.length ? nextMembers : ['我'],
+                  activeMember:
+                    latest.family.activeMember === target ? nextMembers[0] || '我' : latest.family.activeMember
+                }
+              }
+            },
+            `已移除成员「${target}」`,
+            { keepModal: true }
+          )
+          renderMembers()
+        }
+      })
+    }
+    if (sel) {
+      sel.innerHTML = cur.members
+        .map(m => `<option value="${esc(m)}" ${cur.activeMember === m ? 'selected' : ''}>${esc(m)}</option>`)
+        .join('')
+    }
+  }
+  renderMembers()
+
+  modal.querySelector('#familyNameInput').onchange = async e => {
+    const name = e.target.value.trim() || '我的家'
+    await onMutate(latest => ({ ...latest, family: { ...latest.family, name } }), '家庭名称已更新', {
+      keepModal: true
+    })
+  }
+  modal.querySelector('#activeMemberSelect').onchange = async e => {
+    const activeMember = e.target.value
+    await onMutate(latest => ({ ...latest, family: { ...latest.family, activeMember } }), '', {
+      keepModal: true
+    })
+  }
+  modal.querySelector('#addMemberBtn').onclick = async () => {
+    const input = modal.querySelector('#newMemberInput')
+    const name = input.value.trim()
+    if (!name) return
+    await onMutate(
+      latest => ({
+        ...latest,
+        family: { ...latest.family, members: [...new Set([...latest.family.members, name])] }
+      }),
+      `已添加成员「${name}」`,
+      { keepModal: true }
+    )
+    input.value = ''
+    renderMembers()
+  }
+  modal.querySelector('#exportFamilyShare').onclick = async () => {
+    const bundle = await buildFamilyShareBundle(getState())
+    triggerDownload(
+      new Blob([JSON.stringify(bundle)], { type: 'application/json' }),
+      defaultFamilyShareFilename(getState())
+    )
+    toast(`已导出家庭共享包（${bundle.items.length} 件共享物品，私密物品已自动排除）`)
+  }
+  modal.querySelector('#importFamilyShare').onclick = () => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,application/json'
+    input.onchange = async () => {
+      if (!input.files?.length) return
+      try {
+        const text = await input.files[0].text()
+        const res = await importFamilyShareText(getState(), text)
+        onStateReplaced(
+          res.state,
+          `已合并来自「${res.stats.sharedBy}」的共享：新增 ${res.stats.added} 件、更新 ${res.stats.updated} 件`
+        )
+      } catch (e) {
+        toast('家庭共享包导入失败：' + e.message)
+      }
+    }
+    input.click()
   }
 
   const aiModeSel = modal.querySelector('#aiModeSelect')

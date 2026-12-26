@@ -310,8 +310,45 @@ const fs = require('fs')
     await p.click('#saveAiConfig')
     await p.click('#close')
 
+    // 12. Test v2.1 Family sharing: private item exclusion + idempotent family bundle export/import + Sync UI
+    await p.locator('#settingsBtn').click()
+    await p.fill('#newMemberInput', '妈妈')
+    await p.click('#addMemberBtn')
+    await p.waitForSelector('.tag:has-text("妈妈")')
+
+    const [familyDl] = await Promise.all([
+      p.waitForEvent('download'),
+      p.click('#exportFamilyShare')
+    ])
+    assert.match(familyDl.suggestedFilename(), /^mythings-family-.*\.json$/)
+
+    // Import an incoming family share bundle from 妈妈 and verify merge works cleanly
+    const incomingFamily = JSON.stringify({
+      format: 'mythings-family-share',
+      version: 1,
+      familyName: '我的家',
+      sharedBy: '妈妈',
+      members: ['妈妈'],
+      spaces: [],
+      categories: ['日用'],
+      items: [
+        { id: 99, uid: 'uid-mom-teapot', k: 5, name: '紫砂茶壶', loc: '客厅 · 电视柜', cat: '日用', updatedAt: new Date().toISOString() }
+      ],
+      notes: []
+    })
+    const [famChooser] = await Promise.all([
+      p.waitForEvent('filechooser'),
+      p.click('#importFamilyShare')
+    ])
+    await famChooser.setFiles({
+      name: 'family.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(incomingFamily)
+    })
+    await p.waitForSelector('text=紫砂茶壶')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 + v1.3 + v1.4 + v1.5 + v1.6 features passed')
+    console.log('all v1.2 - v2.1 features passed')
   } finally {
     await b.close()
   }

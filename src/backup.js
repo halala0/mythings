@@ -1,4 +1,5 @@
 import { sanitizeAiConfigForBackup } from './cloudai'
+import { sanitizeSyncConfigForBackup } from './sync'
 import {
   broadcastSync,
   getMediaKey,
@@ -103,7 +104,8 @@ export async function buildBackupPayload(state, { includeMeshes = false } = {}) 
 
   const safeState = {
     ...state,
-    aiConfig: sanitizeAiConfigForBackup(state.aiConfig)
+    aiConfig: sanitizeAiConfigForBackup(state.aiConfig),
+    syncConfig: sanitizeSyncConfigForBackup(state.syncConfig)
   }
 
   return {
@@ -232,6 +234,8 @@ export function validateBackupData(parsed) {
     items,
     notes,
     spaces,
+    family: parsed.state.family || null,
+    tombstones: parsed.state.tombstones || { items: {}, notes: {} },
     categories,
     dueThreshold: Number(parsed.state.dueThreshold) || 30,
     media,

@@ -91,6 +91,34 @@ class Local3dServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body.decode('utf-8')), {'cancelled': False})
 
+    def test_sync_snapshot_roundtrip_and_auth(self):
+        # Missing auth -> 403
+        status, _, _ = self.request('GET', '/sync/snapshot', headers={'Origin': 'null'})
+        self.assertEqual(status, 403)
+
+        orig_file = server.SYNC_FILE
+        tmp_file = server.ROOT / 'test-sync-snapshot.json'
+        server.SYNC_FILE = tmp_file
+        try:
+            if tmp_file.exists():
+                tmp_file.unlink()
+            headers = {'Origin': 'null', 'X-Mythings': server.TOKEN, 'Content-Type': 'application/json'}
+            status, _, _ = self.request('GET', '/sync/snapshot', headers=headers)
+            self.assertEqual(status, 404)
+
+            payload = json.dumps({'format': 'mythings-backup', 'version': 3, 'state': {'items': []}}).encode('utf-8')
+            status, _, body = self.request('PUT', '/sync/snapshot', payload, headers)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body.decode('utf-8'))['ok'])
+
+            status, _, body = self.request('GET', '/sync/snapshot', headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body.decode('utf-8'))['format'], 'mythings-backup')
+        finally:
+            if tmp_file.exists():
+                tmp_file.unlink()
+            server.SYNC_FILE = orig_file
+
 
 if __name__ == '__main__':
     unittest.main()

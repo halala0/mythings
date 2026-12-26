@@ -213,6 +213,10 @@ export function normalizeState(raw) {
   const items = Array.isArray(raw.items)
     ? raw.items.map(item => ({
         ...item,
+        uid: String(item.uid || `item-${item.id}`),
+        updatedAt: String(item.updatedAt || '2026-01-01T00:00:00.000Z'),
+        owner: String(item.owner || '我'),
+        shared: item.shared !== false,
         finish: item.finish || 'prism',
         status: VALID_STATUS_KEYS.has(item.status) ? item.status : 'normal',
         lentTo: String(item.lentTo || ''),
@@ -238,6 +242,8 @@ export function normalizeState(raw) {
   const notes = Array.isArray(raw.notes)
     ? raw.notes.map(n => ({
         ...n,
+        uid: String(n.uid || `note-${n.id}`),
+        updatedAt: String(n.updatedAt || '2026-01-01T00:00:00.000Z'),
         repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none'
       }))
     : []
@@ -253,6 +259,27 @@ export function normalizeState(raw) {
     model: String(raw.aiConfig?.model || 'gpt-4o-mini'),
     apiKey: String(raw.aiConfig?.apiKey || '')
   }
+  const syncConfig = {
+    mode: ['lan', 'webdav', 'custom'].includes(raw.syncConfig?.mode) ? raw.syncConfig.mode : 'lan',
+    url: String(raw.syncConfig?.url || 'http://127.0.0.1:47831/sync/snapshot'),
+    username: String(raw.syncConfig?.username || ''),
+    password: String(raw.syncConfig?.password || ''),
+    token: String(raw.syncConfig?.token || ''),
+    lastSyncAt: String(raw.syncConfig?.lastSyncAt || '')
+  }
+  const familyMembers =
+    Array.isArray(raw.family?.members) && raw.family.members.length
+      ? [...new Set(raw.family.members.map(m => String(m).trim()).filter(Boolean))]
+      : ['我', '家人']
+  const family = {
+    name: String(raw.family?.name || '我的家'),
+    activeMember: String(raw.family?.activeMember || familyMembers[0] || '我'),
+    members: familyMembers
+  }
+  const tombstones = {
+    items: raw.tombstones?.items && typeof raw.tombstones.items === 'object' ? { ...raw.tombstones.items } : {},
+    notes: raw.tombstones?.notes && typeof raw.tombstones.notes === 'object' ? { ...raw.tombstones.notes } : {}
+  }
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
     version: 3,
@@ -264,6 +291,9 @@ export function normalizeState(raw) {
     theme,
     album,
     aiConfig,
+    syncConfig,
+    family,
+    tombstones,
     spaces,
     items,
     notes
@@ -372,10 +402,12 @@ export async function mutateState(mutator, options = {}) {
         const mutated = mutator(latest)
         const next = normalizeState({ ...mutated, rev: (latest.rev || 0) + 1 })
 
+        const nowIso = new Date().toISOString()
         for (const oldItem of latest.items) {
           const updated = next.items.find(x => x.id === oldItem.id)
           if (!updated) {
             removedItemIds.push(oldItem.id)
+            if (oldItem.uid) next.tombstones.items[oldItem.uid] = nowIso
             store.delete(getMediaKey('photo', oldItem.id))
             store.delete(getMediaKey('cut', oldItem.id))
             store.delete(getMediaKey('thumb', oldItem.id))
@@ -387,6 +419,11 @@ export async function mutateState(mutator, options = {}) {
             oldItem.hasCut !== updated.hasCut
           ) {
             store.delete(getMediaKey('mesh', oldItem.id))
+          }
+        }
+        for (const oldNote of latest.notes) {
+          if (!next.notes.some(n => n.id === oldNote.id) && oldNote.uid) {
+            next.tombstones.notes[oldNote.uid] = nowIso
           }
         }
 

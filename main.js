@@ -69,6 +69,7 @@ let state = null
 let page = 'home' // 'home' | 0 | 'spaces' | 1 | 2
 let filter = '全部'
 let statusFilter = '全部状态'
+let scopeFilter = '全部范围'
 let locFilter = '全部位置'
 let locMenuOpen = false
 let sortBy = 'recent'
@@ -195,6 +196,9 @@ function matchesCurrentGalleryFilter(item) {
       return false
     }
   }
+  if (scopeFilter === 'shared' && item.shared === false) return false
+  if (scopeFilter === 'private' && item.shared !== false) return false
+  if (scopeFilter.startsWith('owner:') && (item.owner || '我') !== scopeFilter.slice(6)) return false
   return itemMatchesSearch(item, query.trim().toLowerCase())
 }
 
@@ -615,6 +619,17 @@ function renderGrid() {
         <option value="expiring" ${statusFilter === 'expiring' ? 'selected' : ''}>🟠 即将过期</option>
         <option value="expired" ${statusFilter === 'expired' ? 'selected' : ''}>🔴 已过期</option>
       </select>
+      <select id="scopeSelect" aria-label="按成员或共享范围筛选">
+        <option value="全部范围" ${scopeFilter === '全部范围' ? 'selected' : ''}>全部成员</option>
+        <option value="shared" ${scopeFilter === 'shared' ? 'selected' : ''}>👨‍👩‍👧 仅家庭共享</option>
+        <option value="private" ${scopeFilter === 'private' ? 'selected' : ''}>🔒 仅个人私密</option>
+        ${(state.family?.members || ['我', '家人'])
+          .map(
+            m =>
+              `<option value="owner:${esc(m)}" ${scopeFilter === `owner:${m}` ? 'selected' : ''}>成员：${esc(m)}</option>`
+          )
+          .join('')}
+      </select>
       <select id="sortSelect" aria-label="排序方式">
         <option value="recent" ${sortBy === 'recent' ? 'selected' : ''}>默认排序</option>
         <option value="due" ${sortBy === 'due' ? 'selected' : ''}>到期时间优先</option>
@@ -765,6 +780,10 @@ function renderGrid() {
   })
   $('#statusSelect').onchange = e => {
     statusFilter = e.target.value
+    renderGrid()
+  }
+  $('#scopeSelect').onchange = e => {
+    scopeFilter = e.target.value
     renderGrid()
   }
   $('#sortSelect').onchange = e => {
@@ -1278,11 +1297,29 @@ async function openEditModal(a = {}) {
         </label>
         <p id="paoPreview" class="scanHelp" style="margin-top:6px"></p>
       </details>
-      <details id="moreFields" ${a.qty > 1 || a.price || a.memo || a.hasExtra ? 'open' : ''}>
-        <summary>更多信息（数量、价格、备注、附图）</summary>
+      <details id="moreFields" ${a.qty > 1 || a.price || a.memo || a.hasExtra || a.shared === false ? 'open' : ''}>
+        <summary>更多信息（数量、价格、归属成员、备注、附图）</summary>
         <div class="row">
           <label>数量<input type="number" name="qty" min="1" max="9999" value="${a.qty || 1}"></label>
           <label>价格（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
+        </div>
+        <div class="row">
+          <label>归属成员
+            <select name="owner">
+              ${(state.family?.members || ['我', '家人'])
+                .map(
+                  m =>
+                    `<option value="${esc(m)}" ${(a.owner || state.family?.activeMember || '我') === m ? 'selected' : ''}>${esc(m)}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+          <label>共享范围
+            <select name="shared">
+              <option value="1" ${a.shared !== false ? 'selected' : ''}>👨‍👩‍👧 家庭共享</option>
+              <option value="0" ${a.shared === false ? 'selected' : ''}>🔒 仅个人私密</option>
+            </select>
+          </label>
         </div>
         <label>备注<textarea name="memo" rows="2" maxlength="300" placeholder="型号、序列号、使用说明等">${esc(a.memo || '')}</textarea></label>
         <div class="row extraRow">
@@ -1700,6 +1737,10 @@ async function openEditModal(a = {}) {
 
     const item = {
       id: itemId,
+      uid: a.uid || `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      updatedAt: new Date().toISOString(),
+      owner: String(data.owner || state.family?.activeMember || '我'),
+      shared: data.shared !== '0',
       k,
       name,
       loc,
@@ -1837,6 +1878,8 @@ function openNoteModal(n = {}) {
     if (!text) return
     const entry = {
       id: n.id || Date.now() + Math.floor(Math.random() * 1000),
+      uid: n.uid || `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      updatedAt: new Date().toISOString(),
       text,
       when: f.when.value,
       repeat: f.repeat.value || 'none',
@@ -1924,6 +1967,8 @@ document.addEventListener('click', e => {
   } else if (b.id === 'themeBtn') {
     const currentResolved = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
     const nextTheme = currentResolved === 'dark' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = nextTheme
+    b.textContent = nextTheme === 'dark' ? '☀️' : '🌙'
     commitMutate(latest => ({ ...latest, theme: nextTheme }), nextTheme === 'dark' ? '已切换深色模式' : '已切换浅色模式', {
       keepModal: true
     })

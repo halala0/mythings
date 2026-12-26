@@ -18,7 +18,10 @@ PROJECT_ROOT = ROOT.parent.resolve()
 HOST = os.environ.get('MYTHINGS_BIND', '127.0.0.1')
 PORT = int(os.environ.get('MYTHINGS_PORT', '47831'))
 TOKEN = secrets.token_hex(32)
+SYNC_KEY = os.environ.get('MYTHINGS_SYNC_KEY', '').strip()
+SYNC_FILE = ROOT / 'sync-snapshot.json'
 MAX_LOG_BYTES = 2 * 1024 * 1024
+MAX_SYNC_BYTES = 50 * 1024 * 1024
 
 ALLOWED_ORIGINS = {
     'null',
@@ -83,6 +86,8 @@ def resolve_static_path(request_path):
     for prefix in BLOCKED_PREFIXES:
         if norm == prefix or norm.startswith(prefix + '/'):
             return None
+    if norm == 'local3d/sync-snapshot.json':
+        return None
     if norm.lower().endswith(BLOCKED_SUFFIXES):
         return None
     target = (PROJECT_ROOT / norm).resolve()
@@ -132,14 +137,22 @@ class Handler(BaseHTTPRequestHandler):
     def _has_valid_token(self):
         return secrets.compare_digest(self.headers.get('X-Mythings', ''), TOKEN)
 
+    def _has_sync_auth(self):
+        if self._has_valid_token():
+            return True
+        auth = self.headers.get('Authorization', '')
+        if SYNC_KEY and auth.startswith('Bearer '):
+            return secrets.compare_digest(auth[7:].strip(), SYNC_KEY)
+        return False
+
     def reply(self, status, body=b'', content_type='application/octet-stream', extra_headers=None):
         self.send_response(status)
         origin = self._cors_origin()
         if origin is not None:
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
-        self.send_header('Access-Control-Allow-Headers', 'X-Mythings, Content-Type')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'X-Mythings, Authorization, Content-Type')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
         self.send_header('Access-Control-Allow-Private-Network', 'true')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Type', content_type)
@@ -156,7 +169,14 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, data, 'application/json; charset=utf-8')
 
     def do_OPTIONS(self):
-        if self._api_origin_allowed() and self.path in ('/generate', '/cancel', '/shutdown', '/health', '/status'):
+        if self._api_origin_allowed() and self.path in (
+            '/generate',
+            '/cancel',
+            '/shutdown',
+            '/health',
+            '/status',
+            '/sync/snapshot',
+        ):
             self.reply(204)
         else:
             self.reply(403)
@@ -166,6 +186,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
 
         path = urlparse(self.path).path
+        if path == '/sync/snapshot':
+            if not self._api_origin_allowed() or not self._has_sync_auth():
+                return self.reply(403)
+            if not SYNC_FILE.is_file():
+                return self.reply(404, b'', 'application/json; charset=utf-8')
+            try:
+                return self.reply(200, SYNC_FILE.read_bytes(), 'application/json; charset=utf-8')
+            except OSError:
+                return self.reply(500)
+
         if path in ('/health', '/status'):
             with state_lock:
                 elapsed = round(time.time() - job_state['started'], 1) if job_state['busy'] else 0.0
@@ -201,6 +231,27 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return self.reply(500)
         self.reply(200, data, ctype)
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        if path != '/sync/snapshot':
+            return self.reply(404)
+        if not self._api_origin_allowed() or not self._has_sync_auth():
+            return self.reply(403)
+        length = self.headers.get('Content-Length', '')
+        if not length.isdecimal() or not 0 < int(length) <= MAX_SYNC_BYTES:
+            return self.reply(413)
+        raw = self.rfile.read(int(length))
+        try:
+            parsed = json.loads(raw.decode('utf-8'))
+            if not isinstance(parsed, dict) or parsed.get('format') != 'mythings-backup':
+                return self.reply(400)
+            tmp = SYNC_FILE.with_suffix('.tmp')
+            tmp.write_bytes(raw)
+            tmp.replace(SYNC_FILE)
+            return self.reply_json(200, {'ok': True, 'bytes': len(raw)})
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+            return self.reply(400)
 
     def do_POST(self):
         path = urlparse(self.path).path

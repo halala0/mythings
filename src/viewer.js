@@ -126,6 +126,9 @@ export function openCardViewer(a, ctx) {
   }
   if (a.qty && Number(a.qty) > 1) fields.push(['数量', `${a.qty}`])
   if (a.price !== '' && a.price != null) fields.push(['购入价格', `¥${a.price}`])
+  if (a.owner || a.shared === false) {
+    fields.push(['归属与共享', `${a.owner || '我'} · ${a.shared === false ? '🔒 仅个人私密' : '👨‍👩‍👧 家庭共享'}`])
+  }
   if (a.memo) fields.push(['备注', a.memo])
 
   const history = Array.isArray(a.locHistory) ? [...a.locHistory].reverse() : []

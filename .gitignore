@@ -23,6 +23,8 @@ local3d/*.log.old
 local3d/*.part
 local3d/headers
 local3d/session.js
+local3d/sync-snapshot.json
+local3d/sync-snapshot.tmp
 local3d/check.glb
 __pycache__/
 *.pyc
