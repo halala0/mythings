@@ -22,7 +22,13 @@ import {
 import { openSettingsModal } from './src/settings'
 import { hapticTap, registerPwaServiceWorker } from './src/native'
 import { checkAndDispatchNotifications, syncAllNotifications } from './src/notify'
-import { openSpaceFormModal, renderSpacesPage, setActiveSpace } from './src/spaces'
+import {
+  destroyActiveRoom3D,
+  openSpaceFormModal,
+  renderSpacesPage,
+  setActiveSpace,
+  setSpaceViewMode
+} from './src/spaces'
 import {
   DEFAULT_CATS,
   FINISH_KEYS,
@@ -507,7 +513,10 @@ function renderHomeDashboard(soon) {
     <div class="homeBlock">
       <div class="row between">
         <h3>🏠 我的空间</h3>
-        <button type="button" class="soft slim" data-page="spaces">进入空间管理 →</button>
+        <div class="row wrapRow" style="margin:0">
+          <button type="button" class="primary slim" id="enterRoom3dHome">🧊 3D 虚拟房间</button>
+          <button type="button" class="soft slim" data-page="spaces">空间管理 →</button>
+        </div>
       </div>
       <div class="subSpaceChips">
         ${topSpaces
@@ -564,11 +573,21 @@ function renderHomeDashboard(soon) {
 
   document.querySelectorAll('[data-jump-space]').forEach(btn => {
     btn.onclick = () => {
+      setSpaceViewMode('tree')
       setActiveSpace(btn.dataset.jumpSpace)
       page = 'spaces'
       render()
     }
   })
+
+  const enterRoomBtn = $('#enterRoom3dHome')
+  if (enterRoomBtn) {
+    enterRoomBtn.onclick = () => {
+      setSpaceViewMode('room3d')
+      page = 'spaces'
+      render()
+    }
+  }
 }
 
 function renderGrid() {
@@ -995,6 +1014,7 @@ function renderRemindersPage(soon) {
 }
 
 function render() {
+  if (page !== 'spaces') destroyActiveRoom3D()
   applyTheme()
   const { items, notes } = state
   const threshold = state.dueThreshold || 30

@@ -347,8 +347,24 @@ const fs = require('fs')
     })
     await p.waitForSelector('text=紫砂茶壶')
 
+    // 13. Test v3.0 Interactive 3D Virtual Collection Room
+    await p.locator('nav [data-page="home"]').click()
+    await p.locator('#enterRoom3dHome').click()
+    await p.waitForSelector('.roomCanvas')
+    await p.selectOption('#roomStyleSelect', 'cyber')
+    await p.waitForSelector('.roomCanvas')
+    await p.click('#roomZoomIn')
+    await p.click('#roomZoomOut')
+    await p.click('#roomReset')
+    // Click a zone focus chip to focus camera & show focus bar
+    await p.locator('#roomJumpBar .spaceChip').first().click()
+    await p.waitForSelector('#roomFocusBar:not([hidden])')
+    // Switch back to 2D space tree cleanly (verifies WebGL disposal & no error)
+    await p.locator('[data-space-mode="tree"]').click()
+    await p.waitForSelector('.spaceTreePanel')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 - v2.1 features passed')
+    console.log('all v1.2 - v3.0 features passed')
   } finally {
     await b.close()
   }

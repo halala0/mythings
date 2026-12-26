@@ -1,24 +1,28 @@
-# mythings · 本地收藏卡与离线 3D 物品管理（v1.6）
+# mythings · 实体物品 3D 闪卡收藏册与虚拟收藏房间（v3.0）
 
-mythings 是一个本地优先（local-first）的实体物品 3D 闪卡收藏与空间管理应用，集成了独立首页看板、自然语言查物与语音搜索、可视化空间树与实景照片打点、物品状态与位置变更历史、化妆品/药品开封期限管理（PAO）、分级过期提醒与重复备忘、深色模式与卡堆/时间轴浏览、高清闪卡分享海报、收藏成就、多标签页并发安全同步、严格备份恢复与回滚、本地/云端双模式智能识别，以及本机 TripoSR 单图转 3D 建模。
+mythings 是一个本地优先（local-first）的实体物品管理与 3D 收藏应用，用**收集、把玩 3D 闪卡与逛虚拟收藏房间**的乐趣驱动日常物品整理、空间收纳、开封到期提醒与多设备家庭共享。
 
 ## 快速开始
 
-- **推荐主入口（稳定存储 + 本地 3D）**：双击「[启动mythings.cmd](启动mythings.cmd)」，自动查找 Python 环境并在 `http://127.0.0.1:47831/` 打开页面。关闭后台服务可双击「[停止mythings.cmd](停止mythings.cmd)」或在页面「数据与设置」中关闭。
-- **纯静态打开**：直接用 Edge 或 Chrome 打开 `index.html`（保留同目录 `app.js`、`style.css` 和 `0–7.png`）。若此前曾在 `file://` 录入数据并切换至 `127.0.0.1:47831`，可点击页面顶部的迁移提示一键导出/导入迁移包。
+- **推荐主入口（桌面端 / 局域网同步 / 本地 3D 建模）**：双击「[启动mythings.cmd](启动mythings.cmd)」，自动查找本机 Python 环境并在 `http://127.0.0.1:47831/` 打开应用。关闭后台服务可双击「[停止mythings.cmd](停止mythings.cmd)」或在「数据与设置」中关闭。
+- **手机端安装 / 独立 App**：支持 **PWA 一键添加到主屏幕离线使用**，并内置 Capacitor Android / iOS 原生工程配置与离线系统本地通知调度，详见 [MOBILE.md](MOBILE.md)。
+- **纯静态打开**：直接用 Edge 或 Chrome 打开 `index.html`（保留同目录 `app.js`、`style.css`、`0–7.png`、`icons/`）。
 
-## 核心功能
+## 全功能一览（v1.0 → v3.0）
 
-- **独立首页看板**：时间问候、今日关注计数、全局快速搜索、全部物品/即将过期/待办统计卡片、最近收藏闪卡、临期提醒、待办备忘、借出/遗失关注及空间快捷入口。
-- **可视化空间管理**：支持 `房间 → 家具 → 抽屉/层板` 多级空间树，统计每个区域及子空间的物品数量；可为任意空间上传实景照片并点击照片放置坐标标注点，点击标注直接跳转子空间或打开对应物品 3D 闪卡。
-- **物品状态与位置变更历史**：支持正常、借出（记录借给谁与预计归还日）、闲置、已用完、已归档、找不到，结合到期日期自动展示即将过期/已过期提示；每次修改位置自动记录变更时间线并在卡背展示。
-- **化妆品/药品开封管理（PAO）与分级提醒**：分别记录包装到期日期与开封后使用期限（3M/6M/12M/18M/24M），自动取较早日期提醒并支持单品自定义提前提醒天数与卡片背面一键「标记开封」；到期页按已过期 / 7 天内紧急 / 即将到期 / 借出归还分组展示，并支持一键标记「已用完」或「已归还」。
-- **重复备忘与桌面提醒**：备忘支持每天/每周/每月/每年重复周期，点击完成后自动顺延生成下一次计划并支持撤销；`.ics` 日历导出自动包含开封到期日与 `RRULE` 重复规则；在 `127.0.0.1:47831` 下支持开启浏览器桌面通知。
-- **自然语言查物与语音搜索**：在首页直接用自然语言提问（如「我的蓝色充电宝放在哪里？」「哪些化妆品下个月要过期？」「借出去的东西有哪些？」「卧室里有什么？」），离线即时返回答案卡片与关联闪卡；搜索框内置 Web Speech API 语音输入。
-- **闪卡收藏感升级（v1.5）**：支持浅色/深色/跟随系统主题、收藏册网格/卡堆滑动/时间轴三种视图、自定义收藏册封面、收藏成就徽章墙、手机陀螺仪感应镭射反光，以及一键导出 `900×1320` 高清收藏卡分享海报 PNG。
-- **本地 / 云端双模式智能识别（v1.6）**：默认使用 100% 离线本地 U²-Net 抠图 + MobileNetV2 + Tesseract OCR；也支持在设置中可选开启自定义 OpenAI 兼容视觉接口以识别品牌型号与复杂包装（API Key 仅存本机浏览器且永不随备份导出，离线或出错自动回退本地）。
-- **3D 闪卡与本机 TripoSR 建模**：支持 4 种镭射材质、四元数旋转、滚轮/双指/按钮缩放、重置视角与键盘方向键控制；支持照片离线抠图/识别、OCR 标签与 `YYYY-MM` 到期日期解析，以及本机 TripoSR 建模（带实时阶段进度与取消能力）。
-- **数据安全与多窗口一致性**：IndexedDB 采用分离式 Blob 存储 + 事务内原子增量更新 + `BroadcastChannel`/聚焦跨标签页同步，多窗口并发操作不再覆盖彼此数据；备份导入前严格校验版本、结构与媒体完整性并展示恢复预览，覆盖恢复前自动保存一键回滚快照。
+- **首页智能看板与自然语言查物（v1.3 + v1.6）**：时间问候、今日关注摘要、统计卡片、最近收藏、临期与待办速览；支持**自然语言离线查物**（如「我的蓝色充电宝放在哪里？」「哪些化妆品下个月要过期？」「上次借给朋友的相机还回来了吗？」「卧室里有什么？」）与 Web Speech **语音搜索**。
+- **3D 虚拟收藏房间与可视化空间管理（v1.3 + v3.0）**：
+  - **2D 空间树与实景标注**：`房间 → 家具 → 抽屉/层板` 多级空间树，支持上传实景照片并点击照片放置坐标锚点，直达子空间或物品闪卡。
+  - **3D 虚拟收藏房间**：基于 Three.js 实时渲染专属 3D 家居展柜，真实陈列预制 3D 模型与实拍闪卡立牌，带状态发光指示点、暖木日光 / 赛博暗夜 / 极简画廊三套光照、环绕拖拽缩放与点击展品直达 3D 闪卡。
+- **闪卡收集感与 3D 模型（v1.5 + TripoSR）**：4 种镭射材质、立体浮出动效、浅色/深色/自动主题、网格/卡堆滑动/时间轴三视图、自定义收藏册封面、收藏成就徽章墙、手机陀螺仪感应、高清 `900×1320` 分享海报导出，以及本机 TripoSR 单图转 3D（支持阶段进度、取消建模与 GLB 导出）。
+- **物品状态、PAO 开封管理与重复备忘（v1.3 + v1.4）**：支持正常/借出（借给谁+归还日）/闲置/已用完/已归档/找不到与位置变更历史时间线；化妆品/药品分别记录包装到期与开封后期限（PAO 3M～24M）自动取较早日期提醒；到期页按紧急度分级并支持一键「已用完/已归还」；重复备忘（日/周/月/年）完成后自动顺延并导出带 `RRULE` 的 `.ics` 日历。
+- **数据安全、多设备同步与家庭共享（v1.2 + v2.0 + v2.1）**：
+  - IndexedDB 分离式 Blob 存储 + 事务内原子增量更新 + `BroadcastChannel` 多标签页实时同步；
+  - 备份导入前严格校验版本/结构/媒体完整性并预览，覆盖恢复前自动保存一键回滚快照；
+  - 支持 **WebDAV（坚果云 / Nextcloud / NAS）/ 局域网私有中枢 (`/sync/snapshot`) / 自定义 HTTP** 双向 LWW 时间戳 + 墓碑合并同步；
+  - 支持家庭成员归属、私密物品隔离与按全局 `uid` 幂等合并的家庭共享包；
+  - 移动端 PWA Service Worker 离线缓存 + Capacitor 系统本地通知调度与触觉反馈。
+- **本地 / 云端双模式智能识别（v1.1 + v1.6）**：默认 100% 本地离线 U²-Net 抠图 + MobileNetV2 分类 + Tesseract 中英文 OCR（Worker 持久化复用）；可选配置自定义 OpenAI 兼容视觉接口识别品牌型号与复杂包装（API Key 仅存本机且备份自动脱敏，异常自动回退本地）。
 
 ## 开发与测试
 
@@ -26,34 +30,38 @@ mythings 是一个本地优先（local-first）的实体物品 3D 闪卡收藏�
 
 ```bash
 npm ci
-npm run build         # 将 main.js 与 src/ 构建为 app.js
-npm run setup:ai      # 下载并校验 segment.onnx (U2-Net) 与 classify.onnx (MobileNetV2)
-npm run build:ai      # 重建 ai/offline.js 与 ai/text.js
-npm run preview-models # 重绘 0-7.png 静态缩略图
+npm run build           # 构建前端 bundle (app.js)
+npm run build:mobile    # 构建并组装移动端 dist-web/ 包
+npm run generate-icons  # 重新生成 icons/icon-192.png & icon-512.png
+npm run setup:ai        # 下载并校验 segment.onnx 与 classify.onnx
+npm run build:ai        # 重建 ai/offline.js 与 ai/text.js
 ```
 
-运行测试：
+全套自动化测试：
 
 ```bash
-npm run test:unit     # Node 单元测试（OCR、工具函数、空间树、严格备份校验、ICS）
-npm test              # Edge 浏览器基础 UI 与触控测试
-npm run test:features # v1.2/v1.3 全特性测试（多窗口并发、异常备份拦截与回滚、首页、空间打点、状态与历史）
-npm run test:ai       # 离线视觉抠图与分类测试（需先 build:ai）
-npm run test:label    # 离线中文标签 OCR 自动填写测试（需先 build:ai）
-npm run test:3d       # 本地 TripoSR 3D 生成测试（需先启动本地服务）
-python -m unittest discover -s local3d -p "test_*.py" -v  # 本地服务安全与接口测试
+npm run test:unit       # 16 项 Node 单元测试（OCR、PAO、重复备忘、严格备份、成就、自然语言、同步、家庭共享、3D 房间布局）
+npm test                # Edge 基础 UI 与 375px 移动端触控测试
+npm run test:features   # v1.2～v3.0 全特性端到端测试（含双窗口并发、备份回滚、空间打点、3D 房间等）
+npm run test:ai         # 离线视觉抠图与分类测试
+npm run test:label      # 离线中文标签 OCR 自动填写测试
+npm run test:3d         # 本机 TripoSR 3D 生成测试（需先启动本地服务）
+python -m unittest discover -s local3d -p "test_*.py" -v  # 本地服务安全、静态托管与 /sync/snapshot 测试
 ```
 
-### 目录结构
+### 核心模块结构
 
-- `main.js` — 应用入口、首页看板、收藏册、状态流与跨标签页同步
-- `src/utils.js` — 通用工具、状态/空间树辅助函数、日期与缩略图处理
-- `src/db.js` — IndexedDB 分离式 Blob 存储、事务内原子更新、跨标签页同步与回滚快照
-- `src/backup.js` — 严格备份校验、预览摘要、合并/覆盖恢复与 `.ics` 导出
-- `src/spaces.js` — 层级空间树管理、实景照片上传与交互式打点标注
-- `src/viewer.js` — 闪卡 3D 详情弹窗、状态/位置历史展示与 GLB 导出
-- `src/settings.js` — 数据与设置弹窗（恢复预览、一键回滚、自定义分类、缓存与服务管理）
-- `src/local3d.js` — 本地 3D 服务健康检查、进度轮询、取消与关闭接口
-- `models.js` — Three.js 预制模型与 GLB 渲染
-- `recognition.js` / `label.js` — 离线 ONNX 视觉识别与 Tesseract OCR
-- `local3d/server.py` / `local3d/generate.py` — 跨平台本地静态托管与 TripoSR 推理服务
+- `main.js` — 应用入口、首页看板、收藏册三视图、状态与表单协调
+- `src/db.js` — IndexedDB 分离式 Blob 存储、事务内原子增量更新、跨标签页同步与回滚快照
+- `src/backup.js` — 严格备份校验、恢复预览、合并/覆盖恢复与 `.ics` 日历生成
+- `src/sync.js` — LWW 双向多设备同步引擎（WebDAV / 局域网中枢 / 自定义 HTTP）
+- `src/family.js` — 家庭成员管理、私密隔离与幂等家庭共享包合并
+- `src/spaces.js` — 多级空间树、实景照片打点标注与 3D 房间切换入口
+- `src/room3d.js` — Three.js 交互式 3D 虚拟收藏房间引擎（展柜、微型模型、闪卡立牌、射线拾取）
+- `src/viewer.js` — 闪卡 3D 详情弹窗、状态/PAO/位置历史、陀螺仪与海报导出
+- `src/poster.js` / `src/gyro.js` / `src/achievements.js` — 高清海报导出、陀螺仪倾角驱动、成就系统
+- `src/nlsearch.js` / `src/voice.js` / `src/cloudai.js` — 离线自然语言查物、语音搜索、云端视觉增强识别
+- `src/native.js` / `src/notify.js` — PWA 安装、Service Worker、Capacitor 原生通知调度与触觉反馈
+- `src/settings.js` / `src/local3d.js` / `src/utils.js` — 数据与设置中心、本机 3D 服务桥接与通用工具
+- `models.js` / `recognition.js` / `label.js` — Three.js 预制模型、离线 ONNX 视觉与 Tesseract OCR
+- `local3d/server.py` / `local3d/generate.py` — 跨平台本地静态托管、`/sync/snapshot` 局域网同步与 TripoSR 推理服务

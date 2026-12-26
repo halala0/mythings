@@ -145,6 +145,10 @@ function make(k) {
   return wrap
 }
 
+export function createPresetMesh(k) {
+  return make(k)
+}
+
 const AXIS_Y = new T.Vector3(0, 1, 0)
 const AXIS_X = new T.Vector3(1, 0, 0)
 

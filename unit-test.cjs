@@ -43,6 +43,7 @@ const { extractJsonObject, normalizeCloudResult, sanitizeAiConfigForBackup } = l
 const { buildNotificationSchedule } = loadEsm('src/native.js')
 const { mergeSyncStates, sanitizeSyncConfigForBackup } = loadEsm('src/sync.js')
 const { mergeFamilyBundleIntoState, validateFamilyShareBundle } = loadEsm('src/family.js')
+const { buildRoomLayout } = loadEsm('src/room3d.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -455,4 +456,15 @@ test('family share merge is idempotent by uid and protects local private items',
   assert.equal(second.stats.updated, 1)
   assert.equal(second.state.items.filter(i => i.uid === 'uid-mom-tea').length, 1)
   assert.equal(second.state.items.find(i => i.uid === 'uid-mom-tea').loc, '厨房 · 橱柜')
+})
+
+test('3D virtual room layout assigns items into top-level space showcase cabinets', () => {
+  const s = seedState()
+  const layout = buildRoomLayout(s)
+  assert.ok(layout.zones.length >= 5)
+  assert.ok(layout.floorWidth >= 11)
+  const bedroom = layout.zones.find(z => z.name === '卧室')
+  assert.ok(bedroom && bedroom.itemSlots.length === 3)
+  const totalPlaced = layout.zones.reduce((sum, z) => sum + z.items.length, 0)
+  assert.equal(totalPlaced, s.items.length)
 })

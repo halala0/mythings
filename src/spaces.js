@@ -1,4 +1,5 @@
 import { ensureMediaUrl, getCachedUrl } from './db'
+import { ROOM_STYLES, mountRoom3D } from './room3d'
 import {
   SPACE_ICONS,
   canvasToBlob,
@@ -11,6 +12,20 @@ import {
 
 let activeSpaceId = ''
 let pinMode = false
+let spaceViewMode = 'tree' // 'tree' | 'room3d'
+let roomStyle = 'auto' // 'auto' | 'warm' | 'cyber' | 'minimal'
+let activeRoomController = null
+
+export function setSpaceViewMode(mode) {
+  spaceViewMode = mode === 'room3d' ? 'room3d' : 'tree'
+}
+
+export function destroyActiveRoom3D() {
+  if (activeRoomController) {
+    activeRoomController.destroy()
+    activeRoomController = null
+  }
+}
 
 export function setActiveSpace(spaceId) {
   activeSpaceId = spaceId || ''
@@ -181,9 +196,130 @@ function openPinModal(space, x, y, ctx) {
 }
 
 export function renderSpacesPage(container, ctx) {
+  destroyActiveRoom3D()
   const { getState, cardHtml, bindAllCards, onAddItemInSpace, onOpenItem, onMutate, toast } = ctx
   const state = getState()
   const spaces = state.spaces || []
+
+  const modeBar = `
+    <div class="spaceModeBar">
+      <div class="viewSwitch" role="group" aria-label="空间视图模式">
+        <button type="button" class="${spaceViewMode === 'tree' ? 'on' : ''}" data-space-mode="tree">📋 空间树与实景</button>
+        <button type="button" class="${spaceViewMode === 'room3d' ? 'on' : ''}" data-space-mode="room3d">🧊 3D 虚拟房间</button>
+      </div>
+      ${
+        spaceViewMode === 'room3d'
+          ? `<div class="row wrapRow" style="margin:0">
+              <select id="roomStyleSelect" aria-label="房间光照风格" style="width:auto;padding:7px 10px;font-size:13px">
+                <option value="auto" ${roomStyle === 'auto' ? 'selected' : ''}>自动风格</option>
+                ${Object.entries(ROOM_STYLES)
+                  .map(
+                    ([k, v]) =>
+                      `<option value="${k}" ${roomStyle === k ? 'selected' : ''}>${v.label}</option>`
+                  )
+                  .join('')}
+              </select>
+              <button type="button" class="soft slim" id="roomZoomOut">－</button>
+              <button type="button" class="soft slim" id="roomZoomIn">＋</button>
+              <button type="button" class="soft slim" id="roomReset">重置俯瞰</button>
+            </div>`
+          : ''
+      }
+    </div>`
+
+  if (spaceViewMode === 'room3d') {
+    const resolvedStyle =
+      roomStyle === 'auto'
+        ? document.documentElement.dataset.theme === 'dark'
+          ? 'cyber'
+          : 'warm'
+        : roomStyle
+
+    container.innerHTML = `
+      ${modeBar}
+      <div class="roomShell">
+        <div id="roomCanvasHost" class="roomCanvasHost"></div>
+        <div id="roomHud" class="roomHud">拖动旋转 3D 房间 · 滚轮缩放 · 点击展品打开 3D 闪卡 · 点击展柜聚焦空间</div>
+        <div id="roomFocusBar" class="roomFocusBar" hidden></div>
+      </div>
+      <div class="subSpaceChips" id="roomJumpBar" style="margin-top:12px"></div>`
+
+    container.querySelectorAll('[data-space-mode]').forEach(btn => {
+      btn.onclick = () => {
+        spaceViewMode = btn.dataset.spaceMode
+        renderSpacesPage(container, ctx)
+      }
+    })
+    container.querySelector('#roomStyleSelect').onchange = e => {
+      roomStyle = e.target.value
+      renderSpacesPage(container, ctx)
+    }
+
+    const host = container.querySelector('#roomCanvasHost')
+    const hud = container.querySelector('#roomHud')
+    const focusBar = container.querySelector('#roomFocusBar')
+    const jumpBar = container.querySelector('#roomJumpBar')
+
+    try {
+      activeRoomController = mountRoom3D(host, state, {
+        styleKey: resolvedStyle,
+        onHoverText: text => {
+          hud.textContent =
+            text || '拖动旋转 3D 房间 · 滚轮缩放 · 点击展品打开 3D 闪卡 · 点击展柜聚焦空间'
+        },
+        onSelectItem: item => onOpenItem(item.id),
+        onSelectSpace: zone => {
+          focusBar.hidden = false
+          focusBar.innerHTML = `
+            <span><b>${esc(zone.icon)} ${esc(zone.name)}</b> · ${zone.items.length} 件物品</span>
+            <div class="row" style="margin:0">
+              ${
+                zone.id
+                  ? `<button type="button" class="soft slim" id="focusEnter2d">进入平面管理</button>
+                     <button type="button" class="primary slim" id="focusAddItem">+ 在此添加</button>`
+                  : ''
+              }
+            </div>`
+          const enterBtn = focusBar.querySelector('#focusEnter2d')
+          if (enterBtn) {
+            enterBtn.onclick = () => {
+              activeSpaceId = zone.id
+              spaceViewMode = 'tree'
+              renderSpacesPage(container, ctx)
+            }
+          }
+          const addBtn = focusBar.querySelector('#focusAddItem')
+          if (addBtn) {
+            addBtn.onclick = () => onAddItemInSpace(zone.id, getSpacePath(spaces, zone.id))
+          }
+        }
+      })
+
+      container.querySelector('#roomZoomIn').onclick = () => activeRoomController?.zoom(1.18)
+      container.querySelector('#roomZoomOut').onclick = () => activeRoomController?.zoom(0.84)
+      container.querySelector('#roomReset').onclick = () => {
+        focusBar.hidden = true
+        activeRoomController?.resetView()
+      }
+
+      jumpBar.innerHTML = activeRoomController.zones
+        .map(
+          z =>
+            `<button type="button" class="spaceChip" data-focus-zone="${esc(z.id)}"><span>${esc(
+              z.icon
+            )}</span><b>${esc(z.name)}</b><small>${z.items.length} 件</small></button>`
+        )
+        .join('')
+      jumpBar.querySelectorAll('[data-focus-zone]').forEach(btn => {
+        btn.onclick = () => activeRoomController?.focusZone(btn.dataset.focusZone)
+      })
+    } catch (e) {
+      host.innerHTML = `<p class="hint" style="padding:48px 16px">${esc(
+        e?.message || '当前设备无法渲染 3D 房间，请切换至「空间树与实景」视图。'
+      )}</p>`
+    }
+    return
+  }
 
   if (activeSpaceId && !spaces.some(s => s.id === activeSpaceId)) {
     activeSpaceId = ''
@@ -272,6 +408,7 @@ export function renderSpacesPage(container, ctx) {
     : ''
 
   container.innerHTML = `
+    ${modeBar}
     <div class="spacesLayout">
       <aside class="spaceTreePanel">
         <div class="row between">
@@ -343,6 +480,13 @@ export function renderSpacesPage(container, ctx) {
       if (img && url) img.src = url
     })
   }
+
+  container.querySelectorAll('[data-space-mode]').forEach(btn => {
+    btn.onclick = () => {
+      spaceViewMode = btn.dataset.spaceMode
+      renderSpacesPage(container, ctx)
+    }
+  })
 
   container.querySelectorAll('[data-space]').forEach(btn => {
     btn.onclick = () => {

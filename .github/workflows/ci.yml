@@ -23,8 +23,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build frontend bundle
-        run: npm run build
+      - name: Build frontend and mobile bundles
+        run: npm run build:mobile
 
       - name: Run Node unit tests
         run: npm run test:unit
