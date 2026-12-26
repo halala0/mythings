@@ -1,0 +1,29 @@
+{
+  "name": "mythings",
+  "version": "1.0.0",
+  "description": "",
+  "main": "main.js",
+  "scripts": {
+    "test": "node test.cjs",
+    "build": "esbuild main.js --bundle --minify --outfile=app.js",
+    "preview-models": "esbuild preview.js --bundle --outfile=render.js && node render.cjs",
+    "build:ai": "node ai/build.cjs && node ai/build-text.cjs",
+    "test:ai": "node ai-test.cjs",
+    "test:label": "node label-test.cjs",
+    "test:3d": "node model-test.cjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@tesseract.js-data/chi_sim": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "esbuild": "^0.25.10",
+    "onnxruntime-web": "^1.20.1",
+    "tesseract.js": "^6.0.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

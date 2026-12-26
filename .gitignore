@@ -1,0 +1,16 @@
+node_modules/
+render.js
+check.png
+front.png
+back.png
+mobile.png
+local3d/*.ckpt
+local3d/TripoSR-main/
+local3d/deps/
+local3d/*.zip
+local3d/*.log
+local3d/*.part
+local3d/headers
+local3d/session.js
+local3d/check.glb
+__pycache__/

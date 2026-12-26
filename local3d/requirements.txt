@@ -1,0 +1,10 @@
+transformers==4.41.2
+tokenizers==0.19.1
+safetensors==0.5.3
+omegaconf==2.3.0
+antlr4-python3-runtime==4.9.3
+einops==0.8.1
+PyMCubes==0.1.6
+trimesh==4.6.0
+huggingface-hub==0.26.5
+packaging==24.2
