@@ -19,6 +19,9 @@ import {
   snapshotItemBundle,
   subscribeSync
 } from './src/db'
+import { openBatchCaptureModal } from './src/components/batchCapture'
+import { openItemFinderModal } from './src/components/finder'
+import { openQuickAddModal } from './src/components/quickAdd'
 import { NOTE_VISIBILITY_OPTIONS } from './src/family'
 import { openSettingsModal } from './src/settings'
 import {
@@ -346,12 +349,21 @@ function renderHomeDashboard(soon) {
           ${
             nl
               ? `<div class="nlAnswerCard">
-                  <div class="nlHead"><span>✨ 智能查物回答</span><button type="button" class="soft slim" id="clearHomeQuery">清除</button></div>
+                  <div class="nlHead">
+                    <span>✨ 智能查物回答</span>
+                    <div class="row" style="margin:0">
+                      ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">🧭 立即寻找</button>` : ''}
+                      <button type="button" class="soft slim" id="clearHomeQuery">清除</button>
+                    </div>
+                  </div>
                   <p class="nlText">${esc(nl.answer)}</p>
                 </div>`
               : `<div class="row between">
                   <h3>🔍 搜索结果（${matched.length}）</h3>
-                  <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
+                  <div class="row" style="margin:0">
+                    ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">🧭 寻找首个结果</button>` : ''}
+                    <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
+                  </div>
                 </div>`
           }
           ${
@@ -405,7 +417,11 @@ function renderHomeDashboard(soon) {
       </div>
       ${
         !q
-          ? `<div class="nlPrompts">
+          ? `<div class="quickActionRow">
+              <button type="button" class="primary slim" id="homeQuickAdd">⚡ 5 秒快速记录</button>
+              <button type="button" class="soft slim" id="homeBatchCapture">📷 连续拍照批量入库</button>
+            </div>
+            <div class="nlPrompts">
               ${QUICK_NL_PROMPTS.map(
                 prompt => `<button type="button" class="promptChip" data-nl-prompt="${esc(prompt)}">${esc(prompt)}</button>`
               ).join('')}
@@ -565,6 +581,20 @@ function renderHomeDashboard(soon) {
       renderHomeDashboard(soon)
     }
   }
+
+  const findFirstBtn = $('#nlFindFirst')
+  if (findFirstBtn) {
+    findFirstBtn.onclick = () => {
+      const nl = isNaturalLanguageQuery(q) ? answerInventoryQuery(q, state) : null
+      const hit = nl ? nl.items[0] : state.items.find(i => itemMatchesSearch(i, qLower))
+      if (hit) openFinder(hit)
+    }
+  }
+
+  const quickAddBtn = $('#homeQuickAdd')
+  if (quickAddBtn) quickAddBtn.onclick = () => openQuickAdd()
+  const batchCapBtn = $('#homeBatchCapture')
+  if (batchCapBtn) batchCapBtn.onclick = () => openBatchCapture()
 
   document.querySelectorAll('[data-nl-prompt]').forEach(btn => {
     btn.onclick = () => {
@@ -1242,6 +1272,57 @@ async function removeItems(predicate, { skipConfirm = false } = {}) {
   )
 }
 
+function openQuickAdd() {
+  openQuickAddModal({
+    modal,
+    getState: () => state,
+    openModal,
+    toast,
+    onCommitMutate: async (mutator, msg, opts) => {
+      page = 0
+      filter = '全部'
+      statusFilter = '全部状态'
+      scopeFilter = '全部范围'
+      locFilter = '全部位置'
+      query = ''
+      return commitMutate(mutator, msg, opts)
+    },
+    onSwitchFullEdit: draft => openEditModal(draft)
+  })
+}
+
+function openBatchCapture() {
+  openBatchCaptureModal({
+    modal,
+    getState: () => state,
+    openModal,
+    toast,
+    onStateUpdated: (newState, msg) => {
+      state = newState
+      page = 0
+      filter = '全部'
+      statusFilter = '全部状态'
+      scopeFilter = '全部范围'
+      locFilter = '全部位置'
+      query = ''
+      render()
+      toast(msg)
+    }
+  })
+}
+
+function openFinder(item) {
+  if (!item) return
+  openItemFinderModal(item, {
+    modal,
+    getState: () => state,
+    openModal,
+    toast,
+    onCommitMutate: commitMutate,
+    onOpenDetail: it => openDetail(findItem(it.id) || it)
+  })
+}
+
 function openDetail(a) {
   if (!a) return
   openCardViewer(a, {
@@ -1251,6 +1332,7 @@ function openDetail(a) {
     openModal,
     toast,
     onEdit: item => openEditModal(item),
+    onFind: item => openFinder(item),
     onBind: item => openNoteModal({ link: item.id }),
     onRemove: item => removeItems(x => x.id === item.id, { skipConfirm: true }),
     onMarkOpened: async item => {

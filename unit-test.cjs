@@ -48,6 +48,7 @@ const {
   validateFamilyShareBundle
 } = loadEsm('src/family.js')
 const { buildRoomLayout } = loadEsm('src/room3d.js')
+const { resolveFinderPath } = loadEsm('src/components/finder.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -570,4 +571,16 @@ test('v3.1 notification IDs never collide across 500 memos, schedules lent >3d, 
   assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('老王') && e.at === '2027-01-17T10:00'))
   assert.equal(schedule.filter(e => e.scheduleState === 'scheduled').length, 60)
   assert.ok(schedule.filter(e => e.scheduleState === 'deferred').length >= 20)
+})
+
+test('v3.2 item finder resolves hierarchical space path and highlights nearest space photo pin', () => {
+  const spaces = defaultSpaces()
+  const bedroom = spaces.find(s => s.id === 'sp-bedroom')
+  bedroom.hasPhoto = true
+  bedroom.pins = [{ id: 'p1', x: 0.4, y: 0.6, label: '床头柜位置', childSpaceId: 'sp-nightstand', itemId: 0 }]
+
+  const info = resolveFinderPath({ id: 1, name: '头戴式耳机', loc: '卧室 · 床头柜', spaceId: 'sp-nightstand' }, spaces)
+  assert.deepEqual(info.steps.map(s => s.name), ['我的家', '卧室', '床头柜'])
+  assert.equal(info.photoSpace.id, 'sp-bedroom')
+  assert.equal(info.highlightPin.label, '床头柜位置')
 })

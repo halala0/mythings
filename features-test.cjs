@@ -365,8 +365,39 @@ const fs = require('fs')
     await p.locator('[data-space-mode="tree"]').click()
     await p.waitForSelector('.spaceTreePanel')
 
+    // 14. Test v3.2 Quick Add (5s flow), Batch Photo Capture & Item Finder Mode
+    await p.locator('nav [data-page="home"]').click()
+    await p.locator('#homeQuickAdd').click()
+    await p.fill('#quickItemName', '随手速记手电筒')
+    await p.locator('[data-quick-loc]').first().click()
+    await p.click('#quickSaveBtn')
+    await p.waitForSelector('text=随手速记手电筒')
+
+    // Open Item Finder from card viewer & move its location
+    await p.locator('.open:has-text("随手速记手电筒")').first().click()
+    await p.locator('#findItemBtn').click()
+    await p.waitForSelector('.finderSteps')
+    await p.click('#finderMoveBtn')
+    await p.fill('#finderNewLoc', '玄关 · 应急盒')
+    await p.click('#finderSaveMove')
+    await p.waitForSelector('text=玄关 · 应急盒')
+
+    // Test Batch Capture (2 photos at once with AI toggle off for deterministic fast E2E)
+    await p.locator('nav [data-page="home"]').click()
+    await p.locator('#homeBatchCapture').click()
+    await p.uncheck('#bcAiToggle')
+    await p.fill('#bcLoc', '书房 · 展示柜')
+    const [bcChooser] = await Promise.all([
+      p.waitForEvent('filechooser'),
+      p.click('#bcAddPhotos')
+    ])
+    await bcChooser.setFiles(['1.png', '2.png'])
+    await p.waitForSelector('.bcRow >> nth=1')
+    await p.click('#bcCommit')
+    await p.waitForSelector('#toast:has-text("批量入库 2 张")')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 - v3.0 features passed')
+    console.log('all v1.2 - v3.2 features passed')
   } finally {
     await b.close()
   }

@@ -89,7 +89,7 @@ export function bindShine(el, motion, allowTouch = false) {
 }
 
 export function openCardViewer(a, ctx) {
-  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove, onMarkOpened } = ctx
+  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove, onMarkOpened, onFind } = ctx
   const serial = String(a.id).padStart(4, '0')
   const notes = state.notes.filter(n => n.link === a.id)
   const number = `<div class="serial"><b>✦</b> #${serial}</div>`
@@ -186,6 +186,7 @@ export function openCardViewer(a, ctx) {
     <div class="hint">${a.hasPhoto ? '照片卡 · 点击照片翻面' : '拖动旋转模型 · 滚轮缩放 · 轻点翻面'}</div>
     <div class="viewerButtons">
       <button id="flip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 13a9 9 0 0 1 16-7l2 3m0-6v6h-6M21 11a9 9 0 0 1-16 7l-2-3m0 6v-6h6"/></svg><span>翻面查看详情</span></button>
+      ${onFind ? '<button type="button" id="findItemBtn" class="viewerPill" title="进入物品寻找引导模式">🧭 寻找</button>' : ''}
       <button type="button" id="sharePoster" class="viewerPill" title="生成并分享高清收藏卡海报">分享海报</button>
       ${
         isGyroSupported()
@@ -272,6 +273,8 @@ export function openCardViewer(a, ctx) {
   }
 
   modal.querySelector('#edit').onclick = () => onEdit(a)
+  const findBtn = modal.querySelector('#findItemBtn')
+  if (findBtn && onFind) findBtn.onclick = () => onFind(a)
   const markOpenedBtn = modal.querySelector('#markOpened')
   if (markOpenedBtn) markOpenedBtn.onclick = () => onMarkOpened(a)
   modal.querySelector('#bind').onclick = () => onBind(a)
