@@ -1,4 +1,5 @@
 import { ensureMediaUrl, getCachedUrl } from './db'
+import { openQrScanLookupModal, openSpaceQrStickerModal } from './qrcode'
 import { ROOM_STYLES, mountRoom3D } from './room3d'
 import {
   SPACE_ICONS,
@@ -211,6 +212,7 @@ export function renderSpacesPage(container, ctx) {
         <button type="button" class="${spaceViewMode === 'tree' ? 'on' : ''}" data-space-mode="tree">📋 空间树与实景</button>
         <button type="button" class="${spaceViewMode === 'room3d' ? 'on' : ''}" data-space-mode="room3d">🧊 3D 虚拟房间</button>
       </div>
+      <button type="button" class="soft slim" id="scanBoxQrBtn">📷 扫码找箱</button>
       ${
         spaceViewMode === 'room3d'
           ? `<div class="row wrapRow" style="margin:0">
@@ -434,7 +436,8 @@ export function renderSpacesPage(container, ctx) {
           <div class="row wrapRow" style="margin:0">
             ${
               activeSpace
-                ? `<button type="button" class="soft slim" id="addChildSpace">+ 子空间</button>
+                ? `<button type="button" class="soft slim" id="genSpaceQr">🏷️ 箱贴二维码</button>
+                   <button type="button" class="soft slim" id="addChildSpace">+ 子空间</button>
                    <button type="button" class="soft slim" id="editSpaceBtn">编辑</button>
                    <button type="button" class="soft slim danger" id="delSpaceBtn">删除</button>
                    <button type="button" class="primary slim" id="addItemHere">${icon(3)}在此添加物品</button>`
@@ -492,6 +495,22 @@ export function renderSpacesPage(container, ctx) {
     }
   })
 
+  const scanBtn = container.querySelector('#scanBoxQrBtn')
+  if (scanBtn) {
+    scanBtn.onclick = () =>
+      openQrScanLookupModal({
+        modal: ctx.modal,
+        openModal: ctx.openModal,
+        spaces,
+        toast,
+        onFoundSpace: spaceId => {
+          activeSpaceId = spaceId
+          spaceViewMode = 'tree'
+          renderSpacesPage(container, ctx)
+        }
+      })
+  }
+
   container.querySelectorAll('[data-space]').forEach(btn => {
     btn.onclick = () => {
       activeSpaceId = btn.dataset.space || ''
@@ -506,6 +525,20 @@ export function renderSpacesPage(container, ctx) {
   if (addTop) addTop.onclick = () => openSpaceFormModal(ctx, { defaultParentId: null })
 
   if (activeSpace) {
+    const qrBtn = container.querySelector('#genSpaceQr')
+    if (qrBtn) {
+      qrBtn.onclick = () => {
+        const boxNum = spaces.findIndex(s => s.id === activeSpace.id) + 1
+        openSpaceQrStickerModal(activeSpace, {
+          pathLabel: getSpacePath(spaces, activeSpace.id),
+          itemCount: matchedItems.length,
+          boxNumber: boxNum,
+          modal: ctx.modal,
+          openModal: ctx.openModal,
+          toast
+        })
+      }
+    }
     container.querySelector('#addChildSpace').onclick = () =>
       openSpaceFormModal(ctx, { defaultParentId: activeSpace.id })
     container.querySelector('#editSpaceBtn').onclick = () =>

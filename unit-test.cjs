@@ -49,6 +49,8 @@ const {
 } = loadEsm('src/family.js')
 const { buildRoomLayout } = loadEsm('src/room3d.js')
 const { resolveFinderPath } = loadEsm('src/components/finder.js')
+const { buildBoxQrPayload, encodeQrMatrix, parseBoxQrPayload } = loadEsm('src/qrcode.js')
+const { computeRestockList, formatShoppingListText } = loadEsm('src/components/restock.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -583,4 +585,39 @@ test('v3.2 item finder resolves hierarchical space path and highlights nearest s
   assert.deepEqual(info.steps.map(s => s.name), ['我的家', '卧室', '床头柜'])
   assert.equal(info.photoSpace.id, 'sp-bedroom')
   assert.equal(info.highlightPin.label, '床头柜位置')
+})
+
+test('v3.3 offline ISO QR code encoder generates valid finder patterns and privacy-safe space payloads', () => {
+  const payload = buildBoxQrPayload('sp-nightstand')
+  assert.equal(payload, 'mythings:space:sp-nightstand')
+  assert.equal(parseBoxQrPayload(payload), 'sp-nightstand')
+  assert.equal(parseBoxQrPayload('http://127.0.0.1:47831/?page=spaces&space=sp-medbox'), 'sp-medbox')
+
+  const qr = encodeQrMatrix(payload)
+  assert.equal(qr.size, 29) // Version 3 (29x29) for 28-byte payload + 2-byte header
+  assert.equal(encodeQrMatrix('mythings:1').size, 21) // Version 1 (21x21) for short payload
+  // Verify top-left 7x7 finder pattern outer ring & 3x3 center
+  assert.equal(qr.matrix[0][0], 1)
+  assert.equal(qr.matrix[1][1], 0)
+  assert.equal(qr.matrix[3][3], 1)
+  assert.equal(qr.matrix[6][6], 1)
+})
+
+test('v3.3 restock tracker separates out-of-stock, low-stock and healthy consumables into shopping list', () => {
+  const s = {
+    items: [
+      { id: 1, name: '抽纸', loc: '客厅', qty: 2, unit: '包', minQty: 2, status: 'normal' },
+      { id: 2, name: '牙膏', loc: '浴室', qty: 0, unit: '支', minQty: 1, status: 'used' },
+      { id: 3, name: '五号电池', loc: '书房', qty: 8, unit: '节', minQty: 4, status: 'normal' }
+    ]
+  }
+  const list = computeRestockList(s)
+  assert.equal(list.outOfStock.length, 1)
+  assert.equal(list.lowStock.length, 1)
+  assert.equal(list.healthy.length, 1)
+  assert.equal(list.needCount, 2)
+  const text = formatShoppingListText(list)
+  assert.match(text, /牙膏/)
+  assert.match(text, /抽纸/)
+  assert.doesNotMatch(text, /五号电池/)
 })

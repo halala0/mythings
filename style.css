@@ -2421,6 +2421,80 @@ form:has(#photoTools:not([hidden])) .icons {
   animation: pulseMic 0.9s infinite alternate;
 }
 
+/* v3.3 QR Box Stickers & Restock Inventory */
+.qrStickerCard {
+  background: white;
+  color: #1f1e33;
+  border: 2px dashed #c8cae0;
+  border-radius: 20px;
+  padding: 18px;
+  text-align: center;
+  margin-top: 8px;
+}
+
+.qrHeader {
+  background: #7052ea;
+  color: white;
+  font: 700 16px Arial, sans-serif;
+  letter-spacing: 2px;
+  padding: 8px;
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.qrCanvas {
+  display: block;
+  margin: 0 auto 12px;
+  max-width: 220px;
+  height: auto;
+  border-radius: 8px;
+}
+
+.qrPath {
+  font-size: 13px;
+  color: #62647c;
+  margin-top: 4px;
+}
+
+.qrCodeNum {
+  font: 700 14px monospace;
+  color: #7052ea;
+  margin-top: 6px;
+}
+
+.qtyStepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.qtyStepper b {
+  min-width: 34px;
+  text-align: center;
+  font-size: 14px;
+}
+
+.cardQtyBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: #ffffff52;
+  font-size: 13px;
+}
+
+.qtyMini {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #ffffffcc;
+  color: #252436;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .grid {

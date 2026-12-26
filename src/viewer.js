@@ -89,7 +89,7 @@ export function bindShine(el, motion, allowTouch = false) {
 }
 
 export function openCardViewer(a, ctx) {
-  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove, onMarkOpened, onFind } = ctx
+  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove, onMarkOpened, onFind, onAdjustQty } = ctx
   const serial = String(a.id).padStart(4, '0')
   const notes = state.notes.filter(n => n.link === a.id)
   const number = `<div class="serial"><b>✦</b> #${serial}</div>`
@@ -124,7 +124,11 @@ export function openCardViewer(a, ctx) {
       `${exp.date}（${exp.source === 'pao' ? '按开封期较早' : '按包装期'} · 提醒日 ${exp.remindDate}）`
     ])
   }
-  if (a.qty && Number(a.qty) > 1) fields.push(['数量', `${a.qty}`])
+  if (a.qty != null && (Number(a.qty) !== 1 || a.minQty > 0 || a.unit)) {
+    const stockNote =
+      a.minQty > 0 && Number(a.qty) <= a.minQty ? `（⚠️ 低于补货线 ${a.minQty}）` : a.minQty > 0 ? `（补货线 ${a.minQty}）` : ''
+    fields.push(['库存数量', `${a.qty}${a.unit || ''}${stockNote}`])
+  }
   if (a.price !== '' && a.price != null) fields.push(['购入价格', `¥${a.price}`])
   if (a.owner || a.shared === false) {
     fields.push(['归属与共享', `${a.owner || '我'} · ${a.shared === false ? '🔒 仅个人私密' : '👨‍👩‍👧 家庭共享'}`])
@@ -151,6 +155,17 @@ export function openCardViewer(a, ctx) {
             <div class="row between">${number}<span class="stamp">mythings</span></div>
             <div class="records">
               <h2>${esc(a.name)}</h2>
+              ${
+                onAdjustQty
+                  ? `<div class="cardQtyBar">
+                      <span>库存：<b>${a.qty ?? 1}${esc(a.unit || '')}</b></span>
+                      <div class="row" style="margin:0">
+                        <button type="button" id="cardQtyMinus" class="qtyMini">－1</button>
+                        <button type="button" id="cardQtyPlus" class="qtyMini">＋1</button>
+                      </div>
+                    </div>`
+                  : ''
+              }
               ${fields.map(([label, value]) => `<div class="field"><span>${label}</span><b>${esc(value)}</b></div>`).join('')}
               ${a.hasExtra ? '<div class="extraWrap"><img id="extraPreview" alt="附件照片"></div>' : ''}
               ${
@@ -273,6 +288,10 @@ export function openCardViewer(a, ctx) {
   }
 
   modal.querySelector('#edit').onclick = () => onEdit(a)
+  const qMinus = modal.querySelector('#cardQtyMinus')
+  const qPlus = modal.querySelector('#cardQtyPlus')
+  if (qMinus && onAdjustQty) qMinus.onclick = () => onAdjustQty(a.id, -1, true)
+  if (qPlus && onAdjustQty) qPlus.onclick = () => onAdjustQty(a.id, 1, true)
   const findBtn = modal.querySelector('#findItemBtn')
   if (findBtn && onFind) findBtn.onclick = () => onFind(a)
   const markOpenedBtn = modal.querySelector('#markOpened')

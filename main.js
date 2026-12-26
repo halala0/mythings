@@ -22,6 +22,7 @@ import {
 import { openBatchCaptureModal } from './src/components/batchCapture'
 import { openItemFinderModal } from './src/components/finder'
 import { openQuickAddModal } from './src/components/quickAdd'
+import { computeRestockList, openRestockModal } from './src/components/restock'
 import { NOTE_VISIBILITY_OPTIONS } from './src/family'
 import { openSettingsModal } from './src/settings'
 import {
@@ -420,6 +421,9 @@ function renderHomeDashboard(soon) {
           ? `<div class="quickActionRow">
               <button type="button" class="primary slim" id="homeQuickAdd">⚡ 5 秒快速记录</button>
               <button type="button" class="soft slim" id="homeBatchCapture">📷 连续拍照批量入库</button>
+              <button type="button" class="soft slim" id="homeRestockBtn">🛒 补货清单${
+                computeRestockList(state).needCount ? ` (${computeRestockList(state).needCount})` : ''
+              }</button>
             </div>
             <div class="nlPrompts">
               ${QUICK_NL_PROMPTS.map(
@@ -595,6 +599,8 @@ function renderHomeDashboard(soon) {
   if (quickAddBtn) quickAddBtn.onclick = () => openQuickAdd()
   const batchCapBtn = $('#homeBatchCapture')
   if (batchCapBtn) batchCapBtn.onclick = () => openBatchCapture()
+  const restockBtn = $('#homeRestockBtn')
+  if (restockBtn) restockBtn.onclick = () => openRestock()
 
   document.querySelectorAll('[data-nl-prompt]').forEach(btn => {
     btn.onclick = () => {
@@ -1323,6 +1329,68 @@ function openFinder(item) {
   })
 }
 
+async function adjustItemQty(itemId, delta, reopenCard = false) {
+  const nowIso = new Date().toISOString()
+  const next = await commitMutate(
+    latest => ({
+      ...latest,
+      items: latest.items.map(x => {
+        if (x.id !== itemId) return x
+        const nextQty = Math.max(0, Math.round(Number(x.qty ?? 1)) + delta)
+        const nextStatus =
+          nextQty === 0
+            ? 'used'
+            : x.status === 'used' && nextQty > 0
+            ? 'normal'
+            : x.status || 'normal'
+        return { ...x, qty: nextQty, status: nextStatus, updatedAt: nowIso }
+      })
+    }),
+    '',
+    { keepModal: true }
+  )
+  if (reopenCard && next) {
+    const updated = next.items.find(x => x.id === itemId)
+    if (updated) {
+      openDetail(updated)
+      modal.querySelector('#flip')?.click()
+    }
+  }
+}
+
+async function refillItemQty(itemId) {
+  const nowIso = new Date().toISOString()
+  await commitMutate(
+    latest => ({
+      ...latest,
+      items: latest.items.map(x => {
+        if (x.id !== itemId) return x
+        const targetQty = Math.max(Number(x.minQty || 1) + 1, Number(x.qty || 0) + 1)
+        return {
+          ...x,
+          qty: targetQty,
+          status: x.status === 'used' ? 'normal' : x.status || 'normal',
+          updatedAt: nowIso
+        }
+      })
+    }),
+    '已补足库存',
+    { keepModal: true }
+  )
+}
+
+function openRestock() {
+  openRestockModal({
+    modal,
+    getState: () => state,
+    openModal,
+    toast,
+    onAdjustQty: (id, delta) => adjustItemQty(id, delta, false),
+    onRestockItem: id => refillItemQty(id),
+    onOpenItem: id => openDetail(findItem(id))
+  })
+}
+
 function openDetail(a) {
   if (!a) return
   openCardViewer(a, {
@@ -1333,6 +1401,7 @@ function openDetail(a) {
     toast,
     onEdit: item => openEditModal(item),
     onFind: item => openFinder(item),
+    onAdjustQty: (id, delta, reopen) => adjustItemQty(id, delta, reopen),
     onBind: item => openNoteModal({ link: item.id }),
     onRemove: item => removeItems(x => x.id === item.id, { skipConfirm: true }),
     onMarkOpened: async item => {
@@ -1470,12 +1539,14 @@ async function openEditModal(a = {}) {
         </label>
         <p id="paoPreview" class="scanHelp" style="margin-top:6px"></p>
       </details>
-      <details id="moreFields" ${a.qty > 1 || a.price || a.memo || a.hasExtra || a.shared === false ? 'open' : ''}>
-        <summary>更多信息（数量、价格、归属成员、备注、附图）</summary>
+      <details id="moreFields" ${a.qty > 1 || a.minQty > 0 || a.unit || a.price || a.memo || a.hasExtra || a.shared === false ? 'open' : ''}>
+        <summary>更多信息（数量/补货线、价格、归属成员、备注、附图）</summary>
         <div class="row">
-          <label>数量<input type="number" name="qty" min="1" max="9999" value="${a.qty || 1}"></label>
-          <label>价格（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
+          <label>数量<input type="number" name="qty" min="0" max="9999" value="${a.qty ?? 1}"></label>
+          <label>单位<input name="unit" maxlength="10" placeholder="包/瓶/支" value="${esc(a.unit || '')}"></label>
+          <label>最低补货线<input type="number" name="minQty" min="0" max="9999" placeholder="0=不监控" value="${a.minQty || ''}"></label>
         </div>
+        <label>价格（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
         <div class="row">
           <label>归属成员
             <select name="owner">
@@ -1930,7 +2001,9 @@ async function openEditModal(a = {}) {
       openedAt: f.opened.checked ? data.openedAt || date() : data.openedAt || '',
       paoMonths: Math.max(0, Math.round(Number(data.paoMonths) || 0)),
       remindDays: Math.max(0, Math.round(Number(data.remindDays) || 0)),
-      qty: Math.max(1, Math.round(Number(data.qty) || 1)),
+      qty: Math.max(0, Math.round(Number(data.qty ?? 1))),
+      unit: String(data.unit || '').trim(),
+      minQty: Math.max(0, Math.round(Number(data.minQty) || 0)),
       price: data.price !== '' ? String(data.price).trim() : '',
       memo: String(data.memo || '').trim(),
       fav: Boolean(a.fav),
@@ -2323,7 +2396,11 @@ loadAndMigrateState()
     state = loaded
     const params = new URLSearchParams(location.search)
     const pParam = params.get('page')
-    if (pParam === 'spaces' || pParam === 'home') page = pParam
+    const spParam = params.get('space')
+    if (spParam) {
+      setActiveSpace(spParam)
+      page = 'spaces'
+    } else if (pParam === 'spaces' || pParam === 'home') page = pParam
     else if (pParam === '0' || pParam === '1' || pParam === '2') page = Number(pParam)
     render()
     if (params.get('action') === 'add') openEditModal()

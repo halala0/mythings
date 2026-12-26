@@ -396,8 +396,42 @@ const fs = require('fs')
     await p.click('#bcCommit')
     await p.waitForSelector('#toast:has-text("批量入库 2 张")')
 
+    // 15. Test v3.3 Storage Box QR Sticker + QR Scanner Lookup + Restock Shopping List
+    await p.locator('nav [data-page="spaces"]').click()
+    await p.locator('.spaceNode:has-text("卧室")').first().click()
+    await p.click('#genSpaceQr')
+    await p.waitForSelector('#spaceQrCanvas')
+    const [qrDl] = await Promise.all([
+      p.waitForEvent('download'),
+      p.click('#downloadSticker')
+    ])
+    assert.match(qrDl.suggestedFilename(), /-qr-sticker\.png$/)
+    await p.click('#close')
+
+    await p.click('#scanBoxQrBtn')
+    await p.fill('#manualBoxForm [name=code]', 'mythings:space:sp-medbox')
+    await p.click('#manualBoxForm [type=submit]')
+    await p.waitForSelector('.spaceCrumb .current:has-text("药箱")')
+
+    // Set minQty on an item and verify it appears in Restock modal & stepper works
+    await p.locator('nav [data-page="0"]').click()
+    await p.locator('.open:has-text("随手速记手电筒")').first().click()
+    await p.locator('#flip').click()
+    await p.locator('#edit').click()
+    await p.click('#moreFields summary')
+    await p.fill('[name=qty]', '1')
+    await p.fill('[name=unit]', '把')
+    await p.fill('[name=minQty]', '2')
+    await p.click('[type=submit]')
+    await p.locator('nav [data-page="home"]').click()
+    await p.click('#homeRestockBtn')
+    await p.waitForSelector('.restockRow:has-text("随手速记手电筒")')
+    await p.locator('[data-refill]').first().click()
+    await p.waitForSelector('#toast:has-text("已补足库存")')
+    await p.click('#close')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 - v3.2 features passed')
+    console.log('all v1.2 - v3.3 features passed')
   } finally {
     await b.close()
   }
