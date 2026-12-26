@@ -1,14 +1,12 @@
-import {
-  buildBackupPayload,
-  validateBackupData
-} from './backup'
+import { buildBackupPayload, validateBackupData } from './backup'
 import {
   broadcastSync,
   getMediaKey,
+  getRawRecord,
   hydrateMediaUrls,
   normalizeState,
   openDatabase,
-  replaceEntireDatabase
+  saveRollbackSnapshotNow
 } from './db'
 import { loadLocalKey } from './local3d'
 import { createThumbnailBlob, dataUrlToBlob, defaultSpaces } from './utils'
@@ -19,6 +17,7 @@ export const DEFAULT_SYNC_CONFIG = {
   username: '',
   password: '',
   token: '',
+  includeMeshes: false,
   lastSyncAt: ''
 }
 
@@ -30,52 +29,69 @@ export function sanitizeSyncConfigForBackup(cfg) {
     username: String(cfg.username || ''),
     password: '', // Never leak passwords or bearer tokens into backup files
     token: '',
+    includeMeshes: Boolean(cfg.includeMeshes),
     lastSyncAt: String(cfg.lastSyncAt || '')
   }
 }
 
+function parseTs(ts) {
+  const v = Date.parse(ts || '')
+  return Number.isFinite(v) ? v : 0
+}
+
 function newerTs(a, b) {
-  const ta = Date.parse(a || '') || 0
-  const tb = Date.parse(b || '') || 0
-  return ta > tb ? a : b
+  return parseTs(a) >= parseTs(b) ? a : b
 }
 
 function isDeletedAfter(tombstones, uid, updatedAt) {
   const delAt = tombstones?.[uid]
   if (!delAt) return false
-  return (Date.parse(delAt) || 0) >= (Date.parse(updatedAt || '') || 0)
-}
-
-function pruneOldTombstones(map, maxAgeDays = 90) {
-  const cutoff = Date.now() - maxAgeDays * 86400000
-  const out = {}
-  for (const [k, v] of Object.entries(map || {})) {
-    const t = Date.parse(v)
-    if (Number.isFinite(t) && t >= cutoff) out[k] = v
-  }
-  return out
+  return parseTs(delAt) >= parseTs(updatedAt)
 }
 
 /**
- * Last-Write-Wins (LWW) bidirectional merge with tombstone awareness.
- * Deterministic and safe for multi-device sync without dropping concurrent edits.
+ * Commutative tombstone union: always retains the MAX (newest) deletion timestamp
+ * regardless of merge order (merge(A, B) === merge(B, A)).
+ */
+export function mergeTombstoneMap(localMap, remoteMap, maxAgeDays = 90) {
+  const cutoff = Date.now() - maxAgeDays * 86400000
+  const merged = {}
+  const allKeys = new Set([
+    ...Object.keys(localMap || {}),
+    ...Object.keys(remoteMap || {})
+  ])
+  for (const key of allKeys) {
+    const a = localMap?.[key]
+    const b = remoteMap?.[key]
+    const best = a && b ? newerTs(a, b) : a || b
+    if (best && parseTs(best) >= cutoff) {
+      merged[key] = best
+    }
+  }
+  return merged
+}
+
+function base64ToGlbBuffer(b64) {
+  if (typeof b64 !== 'string' || !b64.length) return null
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  if (bytes.byteLength < 12 || new DataView(bytes.buffer).getUint32(0) !== 0x676c5446) {
+    return null
+  }
+  return bytes.buffer
+}
+
+/**
+ * Deterministic, commutative Last-Write-Wins (LWW) bidirectional merge
+ * for items, notes, AND spaces (renames, deletions, photos, pins) with conflict reporting.
  */
 export function mergeSyncStates(localState, remoteState) {
-  const itemTombs = pruneOldTombstones({
-    ...(localState.tombstones?.items || {}),
-    ...(remoteState.tombstones?.items || {})
-  })
-  for (const [uid, ts] of Object.entries(remoteState.tombstones?.items || {})) {
-    if (itemTombs[uid]) itemTombs[uid] = newerTs(itemTombs[uid], ts)
-  }
+  const itemTombs = mergeTombstoneMap(localState.tombstones?.items, remoteState.tombstones?.items)
+  const noteTombs = mergeTombstoneMap(localState.tombstones?.notes, remoteState.tombstones?.notes)
+  const spaceTombs = mergeTombstoneMap(localState.tombstones?.spaces, remoteState.tombstones?.spaces)
 
-  const noteTombs = pruneOldTombstones({
-    ...(localState.tombstones?.notes || {}),
-    ...(remoteState.tombstones?.notes || {})
-  })
-  for (const [uid, ts] of Object.entries(remoteState.tombstones?.notes || {})) {
-    if (noteTombs[uid]) noteTombs[uid] = newerTs(noteTombs[uid], ts)
-  }
+  const lastSyncMs = parseTs(localState.syncConfig?.lastSyncAt)
 
   let nextId =
     Math.max(
@@ -90,8 +106,18 @@ export function mergeSyncStates(localState, remoteState) {
 
   const mergedItems = []
   const remoteIdToMergedId = new Map()
-  const remoteMediaToCopy = [] // [{ remoteId, targetId }]
-  const stats = { addedItems: 0, updatedItems: 0, deletedItems: 0, addedNotes: 0, updatedNotes: 0 }
+  const remoteMediaToCopy = []
+  const conflicts = []
+  const stats = {
+    addedItems: 0,
+    updatedItems: 0,
+    deletedItems: 0,
+    addedNotes: 0,
+    updatedNotes: 0,
+    updatedSpaces: 0,
+    deletedSpaces: 0,
+    conflicts: 0
+  }
 
   for (const uid of allItemUids) {
     const loc = localByUid.get(uid)
@@ -103,8 +129,21 @@ export function mergeSyncStates(localState, remoteState) {
         stats.deletedItems++
         continue
       }
-      const remIsNewer = (Date.parse(rem.updatedAt || '') || 0) > (Date.parse(loc.updatedAt || '') || 0)
-      if (remIsNewer) {
+      const locMs = parseTs(loc.updatedAt)
+      const remMs = parseTs(rem.updatedAt)
+      if (
+        lastSyncMs > 0 &&
+        locMs > lastSyncMs &&
+        remMs > lastSyncMs &&
+        (loc.name !== rem.name || loc.loc !== rem.loc || loc.status !== rem.status)
+      ) {
+        conflicts.push({ uid, localName: loc.name, remoteName: rem.name, winner: remMs > locMs ? 'remote' : 'local' })
+      }
+      // Deterministic tie-breaker when timestamps equal: lexicographical comparison on name+loc
+      const remWins =
+        remMs > locMs ||
+        (remMs === locMs && `${rem.name}|${rem.loc}` > `${loc.name}|${loc.loc}`)
+      if (remWins) {
         mergedItems.push({ ...rem, id: loc.id, uid })
         remoteIdToMergedId.set(rem.id, loc.id)
         remoteMediaToCopy.push({ remoteId: rem.id, targetId: loc.id })
@@ -131,12 +170,11 @@ export function mergeSyncStates(localState, remoteState) {
     }
   }
 
-  // Keep newest items first (by updatedAt desc, then id desc)
   mergedItems.sort(
-    (a, b) =>
-      (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0) || b.id - a.id
+    (a, b) => parseTs(b.updatedAt) - parseTs(a.updatedAt) || b.id - a.id
   )
 
+  // Notes LWW merge
   const localNotesByUid = new Map((localState.notes || []).map(n => [n.uid || `note-${n.id}`, n]))
   const remoteNotesByUid = new Map((remoteState.notes || []).map(n => [n.uid || `note-${n.id}`, n]))
   const allNoteUids = new Set([...localNotesByUid.keys(), ...remoteNotesByUid.keys()])
@@ -151,8 +189,8 @@ export function mergeSyncStates(localState, remoteState) {
     if (loc && rem) {
       const latestTs = newerTs(loc.updatedAt, rem.updatedAt)
       if (isDeletedAfter(noteTombs, uid, latestTs)) continue
-      const remIsNewer = (Date.parse(rem.updatedAt || '') || 0) > (Date.parse(loc.updatedAt || '') || 0)
-      if (remIsNewer) {
+      const remWins = parseTs(rem.updatedAt) > parseTs(loc.updatedAt)
+      if (remWins) {
         chosen = { ...rem, id: loc.id, uid, link: remoteIdToMergedId.get(rem.link) || loc.link || 0 }
         stats.updatedNotes++
       } else {
@@ -175,12 +213,47 @@ export function mergeSyncStates(localState, remoteState) {
     }
   }
 
-  // Merge spaces by id
-  const spaceMap = new Map()
-  for (const sp of localState.spaces || defaultSpaces()) spaceMap.set(sp.id, sp)
-  for (const sp of remoteState.spaces || []) {
-    if (!spaceMap.has(sp.id)) spaceMap.set(sp.id, sp)
+  // Spaces LWW merge: handles renames, icons, parent changes, pins, photos, AND deletions!
+  const localSpacesById = new Map((localState.spaces || defaultSpaces()).map(s => [s.id, s]))
+  const remoteSpacesById = new Map((remoteState.spaces || []).map(s => [s.id, s]))
+  const allSpaceIds = new Set([...localSpacesById.keys(), ...remoteSpacesById.keys()])
+  const mergedSpaces = []
+  const remoteSpacePhotosToCopy = []
+
+  for (const sid of allSpaceIds) {
+    const loc = localSpacesById.get(sid)
+    const rem = remoteSpacesById.get(sid)
+    if (loc && rem) {
+      const latestTs = newerTs(loc.updatedAt, rem.updatedAt)
+      if (isDeletedAfter(spaceTombs, sid, latestTs)) {
+        stats.deletedSpaces++
+        continue
+      }
+      const locMs = parseTs(loc.updatedAt)
+      const remMs = parseTs(rem.updatedAt)
+      const remWins = remMs > locMs || (remMs === locMs && rem.name > loc.name)
+      if (remWins) {
+        mergedSpaces.push({ ...rem })
+        if (rem.hasPhoto) remoteSpacePhotosToCopy.push(sid)
+        stats.updatedSpaces++
+      } else {
+        mergedSpaces.push({ ...loc })
+      }
+    } else if (loc) {
+      if (isDeletedAfter(spaceTombs, sid, loc.updatedAt)) {
+        stats.deletedSpaces++
+        continue
+      }
+      mergedSpaces.push({ ...loc })
+    } else if (rem) {
+      if (isDeletedAfter(spaceTombs, sid, rem.updatedAt)) continue
+      mergedSpaces.push({ ...rem })
+      if (rem.hasPhoto) remoteSpacePhotosToCopy.push(sid)
+      stats.updatedSpaces++
+    }
   }
+
+  stats.conflicts = conflicts.length
 
   const categories = [...new Set([...(localState.categories || []), ...(remoteState.categories || [])])]
   const familyMembers = [
@@ -195,17 +268,17 @@ export function mergeSyncStates(localState, remoteState) {
     version: 3,
     next: nextId,
     categories,
-    spaces: [...spaceMap.values()],
+    spaces: mergedSpaces.length ? mergedSpaces : defaultSpaces(),
     family: {
       ...(localState.family || { name: '我的家', activeMember: '我' }),
       members: familyMembers
     },
-    tombstones: { items: itemTombs, notes: noteTombs },
+    tombstones: { items: itemTombs, notes: noteTombs, spaces: spaceTombs },
     items: mergedItems,
     notes: mergedNotes
   }
 
-  return { state: mergedState, remoteMediaToCopy, stats }
+  return { state: mergedState, remoteMediaToCopy, remoteSpacePhotosToCopy, conflicts, stats }
 }
 
 async function buildSyncHeaders(config) {
@@ -219,7 +292,8 @@ async function buildSyncHeaders(config) {
     }
   } else if (config.mode === 'webdav') {
     if (config.username || config.password) {
-      headers.Authorization = 'Basic ' + btoa(unescape(encodeURIComponent(`${config.username}:${config.password}`)))
+      headers.Authorization =
+        'Basic ' + btoa(unescape(encodeURIComponent(`${config.username}:${config.password}`)))
     }
   } else if (config.mode === 'custom' && config.token) {
     headers.Authorization = `Bearer ${config.token}`
@@ -227,12 +301,13 @@ async function buildSyncHeaders(config) {
   return headers
 }
 
-export async function runBidirectionalSync(localState, config, { includeMeshes = false } = {}) {
+export async function runBidirectionalSync(fallbackState, config, { includeMeshes } = {}) {
   const url = String(config?.url || '').trim()
   if (!url) throw Error('请先配置同步地址')
+  const withMeshes = includeMeshes !== undefined ? Boolean(includeMeshes) : Boolean(config.includeMeshes)
   const headers = await buildSyncHeaders(config)
 
-  // 1. Pull remote snapshot
+  // 1. Pull remote snapshot FIRST (without modifying local DB yet)
   let remoteIncoming = null
   const getRes = await fetch(url, {
     method: 'GET',
@@ -249,21 +324,40 @@ export async function runBidirectionalSync(localState, config, { includeMeshes =
     throw Error(`拉取远端同步数据失败（HTTP ${getRes.status}）`)
   }
 
-  // 2. Merge if remote snapshot exists
-  let workingState = localState
-  let stats = { addedItems: 0, updatedItems: 0, deletedItems: 0, addedNotes: 0, updatedNotes: 0 }
+  // 2. Re-read FRESHEST local state from IndexedDB so concurrent local edits during GET are never lost!
+  const freshRaw = await getRawRecord(1)
+  const freshLocal = freshRaw ? normalizeState(freshRaw) : fallbackState
+
+  // 3. Save an automatic rollback snapshot before applying remote changes
+  if (remoteIncoming) {
+    await saveRollbackSnapshotNow()
+  }
+
+  // 4. Compute merge & pre-decode all remote media/meshes in memory before writing
+  let mergedState = freshLocal
+  let stats = {
+    addedItems: 0,
+    updatedItems: 0,
+    deletedItems: 0,
+    addedNotes: 0,
+    updatedNotes: 0,
+    updatedSpaces: 0,
+    deletedSpaces: 0,
+    conflicts: 0
+  }
+  const mediaEntries = []
 
   if (remoteIncoming) {
-    const merged = mergeSyncStates(localState, {
+    const merged = mergeSyncStates(freshLocal, {
       ...remoteIncoming,
       items: remoteIncoming.items,
       notes: remoteIncoming.notes,
       spaces: remoteIncoming.spaces || [],
-      tombstones: remoteIncoming.tombstones || { items: {}, notes: {} }
+      tombstones: remoteIncoming.tombstones || { items: {}, notes: {}, spaces: {} }
     })
+    mergedState = merged.state
     stats = merged.stats
 
-    const mediaEntries = []
     for (const { remoteId, targetId } of merged.remoteMediaToCopy) {
       const bundle = remoteIncoming.media?.[String(remoteId)]
       if (!bundle) continue
@@ -283,54 +377,77 @@ export async function runBidirectionalSync(localState, config, { includeMeshes =
         const blob = dataUrlToBlob(bundle.extra)
         if (blob) mediaEntries.push([getMediaKey('extra', targetId), blob])
       }
+      if (withMeshes && bundle.mesh) {
+        const buf = base64ToGlbBuffer(bundle.mesh)
+        if (buf) mediaEntries.push([getMediaKey('mesh', targetId), buf])
+      }
     }
 
-    const syncedAt = new Date().toISOString()
-    workingState = normalizeState({
-      ...merged.state,
-      rev: (localState.rev || 1) + 1,
-      syncConfig: { ...config, lastSyncAt: syncedAt }
-    })
-
-    const database = await openDatabase()
-    const tx = database.transaction('data', 'readwrite')
-    const store = tx.objectStore('data')
-    for (const [k, v] of mediaEntries) store.put(v, k)
-    store.put(workingState, 1)
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve
-      tx.onabort = () => reject(tx.error || Error('同步写入本地失败'))
-      tx.onerror = () => reject(tx.error || Error('同步写入本地失败'))
-    })
-    await hydrateMediaUrls(workingState.items, workingState.spaces)
-    broadcastSync(workingState.rev)
-  } else {
-    workingState = normalizeState({
-      ...localState,
-      rev: (localState.rev || 1) + 1,
-      syncConfig: { ...config, lastSyncAt: new Date().toISOString() }
-    })
-    const database = await openDatabase()
-    const tx = database.transaction('data', 'readwrite')
-    tx.objectStore('data').put(workingState, 1)
-    await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve
-      tx.onabort = reject
-    })
-    broadcastSync(workingState.rev)
+    for (const sid of merged.remoteSpacePhotosToCopy) {
+      const dataUrl = remoteIncoming.spaceMedia?.[sid]
+      if (dataUrl) {
+        const blob = dataUrlToBlob(dataUrl)
+        if (blob) mediaEntries.push([getMediaKey('space-photo', sid), blob])
+      }
+    }
   }
 
-  // 3. Push merged snapshot back to remote
-  const payload = await buildBackupPayload(workingState, { includeMeshes })
+  // 5. Push merged snapshot to remote BEFORE stamping lastSyncAt as succeeded!
+  const candidateState = normalizeState({
+    ...mergedState,
+    rev: (freshLocal.rev || 1) + 1,
+    syncConfig: { ...config, includeMeshes: withMeshes }
+  })
+
+  // Write merged media + state (without advancing lastSyncAt yet) only if remote had data
+  // Then build payload & PUT; stamp lastSyncAt ONLY after PUT returns 2xx!
+  const payload = await buildBackupPayload(candidateState, { includeMeshes: withMeshes })
+  // Attach freshly decoded remote media not yet committed locally
+  if (remoteIncoming) {
+    for (const { remoteId, targetId } of (mergeSyncStates(freshLocal, {
+      ...remoteIncoming,
+      items: remoteIncoming.items,
+      notes: remoteIncoming.notes,
+      spaces: remoteIncoming.spaces || [],
+      tombstones: remoteIncoming.tombstones || { items: {}, notes: {}, spaces: {} }
+    }).remoteMediaToCopy)) {
+      const bundle = remoteIncoming.media?.[String(remoteId)]
+      if (bundle && !payload.media[String(targetId)]) {
+        payload.media[String(targetId)] = withMeshes
+          ? bundle
+          : { photo: bundle.photo, cut: bundle.cut, extra: bundle.extra }
+      }
+    }
+  }
+
   const putRes = await fetch(url, {
     method: 'PUT',
     headers,
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(40000)
+    signal: AbortSignal.timeout(45000)
   })
   if (!putRes.ok) {
-    throw Error(`上传同步快照失败（HTTP ${putRes.status}）`)
+    throw Error(`上传同步快照失败（HTTP ${putRes.status}），本地同步时间未更新`)
   }
 
-  return { state: workingState, stats, createdRemote: !remoteIncoming }
+  // 6. PUT succeeded! Commit merged state + media + stamped lastSyncAt atomically.
+  const finalState = normalizeState({
+    ...candidateState,
+    syncConfig: { ...config, includeMeshes: withMeshes, lastSyncAt: new Date().toISOString() }
+  })
+
+  const database = await openDatabase()
+  const tx = database.transaction('data', 'readwrite')
+  const store = tx.objectStore('data')
+  for (const [k, v] of mediaEntries) store.put(v, k)
+  store.put(finalState, 1)
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve
+    tx.onabort = () => reject(tx.error || Error('同步写入本地失败'))
+    tx.onerror = () => reject(tx.error || Error('同步写入本地失败'))
+  })
+  await hydrateMediaUrls(finalState.items, finalState.spaces)
+  broadcastSync(finalState.rev)
+
+  return { state: finalState, stats, createdRemote: !remoteIncoming }
 }

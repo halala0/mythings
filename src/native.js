@@ -1,5 +1,6 @@
-import { date, days, due, getEffectiveExpiry } from './utils'
+import { addDaysIso, date, days, due, getEffectiveExpiry } from './utils'
 
+const MAX_NATIVE_NOTIFICATIONS = 60
 let deferredInstallPrompt = null
 const installListeners = new Set()
 
@@ -69,6 +70,18 @@ export function hapticTap(style = 'light') {
   }
 }
 
+export function registerNativeBackButton(handler) {
+  try {
+    const capApp = window.Capacitor?.Plugins?.App
+    if (capApp?.addListener) {
+      return capApp.addListener('backButton', handler)
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
 export async function registerPwaServiceWorker() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null
@@ -81,57 +94,80 @@ export async function registerPwaServiceWorker() {
 }
 
 /**
- * Pure schedule builder shared by native Capacitor LocalNotifications, Web notifications,
- * and the Settings upcoming-reminders preview.
+ * Deterministic collision-free positive 32-bit integer notification ID generator.
+ * Uses FNV-1a 32-bit hashing + linear probing against `usedIds` Set to guarantee
+ * zero collisions across arbitrarily many items/memos on Android & iOS.
  */
-export function buildNotificationSchedule(state, baseDate = date()) {
+export function allocateNotificationId(uniqueKey, usedIds) {
+  let hash = 0x811c9dc5
+  const str = String(uniqueKey)
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  // Keep strictly within positive signed 32-bit int range [1, 2147483646]
+  let id = ((hash >>> 0) % 2147483000) + 1
+  while (usedIds.has(id)) {
+    id = id >= 2147483000 ? 1 : id + 1
+  }
+  usedIds.add(id)
+  return id
+}
+
+/**
+ * Pure schedule builder shared by native Capacitor LocalNotifications, Web notifications,
+ * and the Reminder Management Center.
+ * - Collision-free int32 IDs
+ * - Includes ALL lent items with `returnBy` (even > 3 days out!)
+ * - Marks status (`scheduled` / `deferred` / `past`) so past reminders never re-fire on reschedule
+ */
+export function buildNotificationSchedule(state, baseDate = date(), nowMs = Date.parse(`${baseDate}T09:00:00`)) {
   const events = []
-  const nowMs = Date.parse(baseDate + 'T09:00:00')
+  const usedIds = new Set()
+  const itemsById = new Map((state.items || []).map(it => [it.id, it]))
 
   for (const item of state.items || []) {
     const st = item.status || 'normal'
     if (st === 'used' || st === 'archived') continue
+    const uid = item.uid || `item-${item.id}`
     const exp = getEffectiveExpiry(item, state.dueThreshold || 30)
+
     if (exp.date) {
       const diff = days(exp.date, baseDate)
       const iconEmoji = item.cat === '药品' ? '💊' : item.cat === '美妆' ? '🧴' : '⏳'
       const kind = exp.source === 'pao' ? '开封使用期' : '有效期'
-      if (diff <= exp.threshold) {
-        events.push({
-          id: 100000 + Number(item.id),
-          kind: 'expiry',
-          at: `${baseDate}T09:00`,
-          title: diff < 0 ? `${iconEmoji} 物品已过期` : `${iconEmoji} 物品即将过期`,
-          body: `${item.name}（${kind}）${due(exp.date, baseDate)}\n存放位置：${item.loc}`,
-          itemId: item.id,
-          urgent: diff <= 7
-        })
-      } else if (exp.remindDate && exp.remindDate > baseDate) {
-        events.push({
-          id: 100000 + Number(item.id),
-          kind: 'expiry',
-          at: `${exp.remindDate}T09:00`,
-          title: `${iconEmoji} 物品即将过期`,
-          body: `${item.name}（${kind}）将于 ${exp.date} 到期\n存放位置：${item.loc}`,
-          itemId: item.id,
-          urgent: false
-        })
-      }
+      const targetDay = diff <= exp.threshold ? baseDate : exp.remindDate || exp.date
+      const atStr = `${targetDay}T09:00`
+      const isPast = diff < 0
+      events.push({
+        id: allocateNotificationId(`expiry:${uid}:${exp.date}`, usedIds),
+        key: `expiry:${uid}:${exp.date}`,
+        kind: 'expiry',
+        at: atStr,
+        title: isPast ? `${iconEmoji} 物品已过期` : `${iconEmoji} 物品即将过期`,
+        body: `${item.name}（${kind}）${due(exp.date, baseDate)}\n存放位置：${item.loc}`,
+        itemId: item.id,
+        urgent: diff <= 7,
+        isPast
+      })
     }
 
+    // Schedule ALL lent items with a return date (pre-reminder 3 days prior or on return date)
     if (st === 'lent' && item.returnBy) {
       const diff = days(item.returnBy, baseDate)
-      if (diff <= 3) {
-        events.push({
-          id: 200000 + Number(item.id),
-          kind: 'lent',
-          at: `${item.returnBy >= baseDate ? item.returnBy : baseDate}T10:00`,
-          title: '🟡 借出归还提醒',
-          body: `${item.name}（借给 ${item.lentTo || '朋友'}）预计 ${item.returnBy} 归还`,
-          itemId: item.id,
-          urgent: diff <= 0
-        })
-      }
+      const preDay = addDaysIso(item.returnBy, -3)
+      const fireDay = diff > 3 && preDay >= baseDate ? preDay : item.returnBy >= baseDate ? item.returnBy : baseDate
+      events.push({
+        id: allocateNotificationId(`lent:${uid}:${item.returnBy}`, usedIds),
+        key: `lent:${uid}:${item.returnBy}`,
+        kind: 'lent',
+        at: `${fireDay}T10:00`,
+        title: '🟡 借出归还提醒',
+        body: `${item.name}（借给 ${item.lentTo || '朋友'}）预计 ${item.returnBy} 归还`,
+        itemId: item.id,
+        urgent: diff <= 3,
+        isPast: diff < 0
+      })
     }
   }
 
@@ -139,44 +175,77 @@ export function buildNotificationSchedule(state, baseDate = date()) {
     if (note.done || !note.when) continue
     const ts = Date.parse(note.when)
     if (!Number.isFinite(ts)) continue
-    if (ts < nowMs - 86400000 * 30) continue
-    const linked = (state.items || []).find(a => a.id === note.link)
+    const nUid = note.uid || `note-${note.id}`
+    const linked = note.link ? itemsById.get(note.link) : null
+    const isPast = ts < nowMs && (!note.repeat || note.repeat === 'none')
     events.push({
-      id: 300000 + (Math.abs(Number(note.id)) % 90000),
+      id: allocateNotificationId(`note:${nUid}:${note.when}`, usedIds),
+      key: `note:${nUid}:${note.when}`,
       kind: 'note',
       at: note.when,
       repeat: note.repeat || 'none',
       title: '📝 mythings 备忘提醒',
       body: linked ? `${note.text}\n关联物品：${linked.name}（${linked.loc}）` : note.text,
       noteId: note.id,
-      urgent: ts <= nowMs + 86400000
+      urgent: ts <= nowMs + 86400000,
+      isPast
     })
   }
 
-  return events.sort((a, b) => a.at.localeCompare(b.at))
+  events.sort((a, b) => Number(a.isPast) - Number(b.isPast) || a.at.localeCompare(b.at))
+
+  // Tag first 60 active (non-past) reminders as `scheduled`, any overflow as `deferred`
+  let activeCount = 0
+  for (const ev of events) {
+    if (ev.isPast) {
+      ev.scheduleState = 'past'
+    } else if (activeCount < MAX_NATIVE_NOTIFICATIONS) {
+      ev.scheduleState = 'scheduled'
+      activeCount++
+    } else {
+      ev.scheduleState = 'deferred'
+    }
+  }
+  return events
 }
 
 export async function syncNativeLocalNotifications(state) {
   const plugin = window.Capacitor?.Plugins?.LocalNotifications
-  if (!plugin) return { mode: 'web', scheduled: 0 }
+  const schedule = buildNotificationSchedule(state, date(), Date.now())
+  const schedulable = schedule.filter(ev => ev.scheduleState === 'scheduled')
+  const deferredCount = schedule.filter(ev => ev.scheduleState === 'deferred').length
+
+  if (!plugin) {
+    return {
+      mode: getRuntimePlatform(),
+      scheduled: schedulable.length,
+      deferred: deferredCount,
+      total: schedule.length
+    }
+  }
 
   try {
     const pending = await plugin.getPending()
     if (pending?.notifications?.length) {
       await plugin.cancel({ notifications: pending.notifications.map(n => ({ id: n.id })) })
     }
-    if (!state.notificationsEnabled) return { mode: 'native', scheduled: 0 }
+    if (!state.notificationsEnabled) {
+      return { mode: 'native', scheduled: 0, deferred: 0, total: schedule.length }
+    }
 
     const perm = await plugin.requestPermissions()
-    if (perm?.display !== 'granted') return { mode: 'native', scheduled: 0, denied: true }
+    if (perm?.display !== 'granted') {
+      return { mode: 'native', scheduled: 0, deferred: deferredCount, total: schedule.length, denied: true }
+    }
 
-    const schedule = buildNotificationSchedule(state)
     const now = Date.now()
-    const payload = schedule
+    const payload = schedulable
       .map(ev => {
         const atDate = new Date(ev.at)
         if (!Number.isFinite(atDate.getTime())) return null
-        const fireAt = atDate.getTime() <= now ? new Date(now + 15000) : atDate
+        // Never re-fire already-passed one-shot reminders on reschedule!
+        if (atDate.getTime() <= now && (!ev.repeat || ev.repeat === 'none')) return null
+        const fireAt = atDate.getTime() <= now ? new Date(now + 60000) : atDate
         const repeats =
           ev.repeat === 'daily'
             ? { every: 'day' }
@@ -195,13 +264,17 @@ export async function syncNativeLocalNotifications(state) {
         }
       })
       .filter(Boolean)
-      .slice(0, 60)
 
     if (payload.length) {
       await plugin.schedule({ notifications: payload })
     }
-    return { mode: 'native', scheduled: payload.length }
+    return {
+      mode: 'native',
+      scheduled: payload.length,
+      deferred: deferredCount,
+      total: schedule.length
+    }
   } catch {
-    return { mode: 'native', scheduled: 0, error: true }
+    return { mode: 'native', scheduled: 0, deferred: deferredCount, total: schedule.length, error: true }
   }
 }

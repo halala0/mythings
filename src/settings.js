@@ -10,6 +10,7 @@ import {
 import {
   buildFamilyShareBundle,
   defaultFamilyShareFilename,
+  filterShareableFamilyData,
   importFamilyShareText
 } from './family'
 import { DEFAULT_SYNC_CONFIG, runBidirectionalSync } from './sync'
@@ -30,6 +31,84 @@ import {
   syncAllNotifications
 } from './notify'
 import { DEFAULT_CATS, date, esc, formatBytes } from './utils'
+
+export function openFamilyExportPreviewModal(ctx) {
+  const { modal, getState, openModal, toast } = ctx
+  const state = getState()
+  const members = state.family?.members || ['我', '家人']
+
+  const renderPreview = targetMember => {
+    const info = filterShareableFamilyData(state, { targetMember })
+    openModal(
+      '确认导出家庭共享包',
+      `<div class="settings">
+        <section class="settingGroup">
+          <h3>隐私保护核对</h3>
+          <label>接收成员筛选（选填）
+            <select id="shareTargetMember">
+              <option value="">全部家庭成员</option>
+              ${members
+                .map(
+                  m =>
+                    `<option value="${esc(m)}" ${targetMember === m ? 'selected' : ''}>发送给：${esc(m)}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+          <div class="field"><span>将共享的物品</span><b>${info.sharedItems.length} 件（已自动排除 ${info.excludedPrivateItems} 件私密物品）</b></div>
+          <div class="field"><span>将共享的备忘</span><b>${info.sharedNotes.length} 条（已自动排除 ${info.excludedPrivateNotes} 条私人备忘）</b></div>
+          ${
+            info.sharedItems.length
+              ? `<p class="scanHelp" style="margin-top:8px">共享物品预览：${esc(
+                  info.sharedItems
+                    .slice(0, 6)
+                    .map(i => i.name)
+                    .join('、')
+                )}${info.sharedItems.length > 6 ? ' 等' : ''}</p>`
+              : ''
+          }
+          ${
+            info.sharedNotes.length
+              ? `<p class="scanHelp">共享备忘预览：${esc(
+                  info.sharedNotes
+                    .slice(0, 5)
+                    .map(n => n.text)
+                    .join('、')
+                )}${info.sharedNotes.length > 5 ? ' 等' : ''}</p>`
+              : '<p class="scanHelp">本次不包含任何私人备忘（仅标注为「家庭共享」或「指定成员可见」的备忘才会被导出）。</p>'
+          }
+        </section>
+        <div class="row wrapRow">
+          <button type="button" class="soft" id="backToSettings">返回</button>
+          <button type="button" class="primary" id="confirmFamilyExport">确认导出家庭共享包</button>
+        </div>
+      </div>`
+    )
+
+    modal.querySelector('#shareTargetMember').onchange = e => renderPreview(e.target.value)
+    modal.querySelector('#backToSettings').onclick = () => openSettingsModal(ctx)
+    modal.querySelector('#confirmFamilyExport').onclick = async () => {
+      const btn = modal.querySelector('#confirmFamilyExport')
+      btn.disabled = true
+      btn.textContent = '打包中…'
+      try {
+        const bundle = await buildFamilyShareBundle(getState(), { targetMember })
+        triggerDownload(
+          new Blob([JSON.stringify(bundle)], { type: 'application/json' }),
+          defaultFamilyShareFilename()
+        )
+        toast(`已导出家庭共享包（${bundle.items.length} 件物品、${bundle.notes.length} 条共享备忘）`)
+        openSettingsModal(ctx)
+      } catch (e) {
+        toast('导出失败：' + e.message)
+        btn.disabled = false
+        btn.textContent = '确认导出家庭共享包'
+      }
+    }
+  }
+
+  renderPreview('')
+}
 
 export function openBackupPreviewModal(incoming, mode, ctx) {
   const { modal, getState, openModal, toast, onStateReplaced } = ctx
@@ -234,6 +313,10 @@ export function openSettingsModal(ctx) {
             <input id="syncToken" type="password" placeholder="选填 Bearer Token" value="${esc(sync.token)}">
           </label>
         </div>
+        <label class="inlineCheck">
+          <input type="checkbox" id="syncIncludeMeshes" ${sync.includeMeshes ? 'checked' : ''}>
+          同步时包含 3D 模型 GLB（体积较大，建议局域网/高速云盘开启）
+        </label>
         <div class="row wrapRow">
           <button type="button" class="soft slim" id="saveSyncConfig">保存同步配置</button>
           <button type="button" class="primary slim" id="runSyncNow">🔄 立即双向同步</button>
@@ -382,15 +465,27 @@ export function openSettingsModal(ctx) {
   }
   const scheduleList = modal.querySelector('#scheduleList')
   if (scheduleList) {
-    const queue = buildNotificationSchedule(getState()).slice(0, 8)
+    const queue = buildNotificationSchedule(getState())
+    const scheduled = queue.filter(e => e.scheduleState === 'scheduled')
+    const deferred = queue.filter(e => e.scheduleState === 'deferred')
+    const header = `<p style="margin-bottom:6px">共 ${queue.length} 条提醒 · 已排程 <b>${scheduled.length}</b> 条${
+      deferred.length ? ` · 超系统 60 条上限顺延 <b>${deferred.length}</b> 条` : ''
+    }</p>`
     scheduleList.innerHTML = queue.length
-      ? queue
-          .map(
-            ev =>
-              `<div class="field" style="padding:6px 0"><span>${esc(ev.title)}</span><b>${esc(
-                ev.at.replace('T', ' ')
-              )}</b></div>`
-          )
+      ? header +
+        queue
+          .slice(0, 10)
+          .map(ev => {
+            const tag =
+              ev.scheduleState === 'scheduled'
+                ? '✓ 已排程'
+                : ev.scheduleState === 'deferred'
+                ? '⏳ 顺延'
+                : '已过点'
+            return `<div class="field" style="padding:6px 0"><span>${esc(ev.title)} <small>[${tag}]</small></span><b>${esc(
+              ev.at.replace('T', ' ')
+            )}</b></div>`
+          })
           .join('')
       : '暂无待触发的提醒计划。'
   }
@@ -509,6 +604,7 @@ export function openSettingsModal(ctx) {
     username: modal.querySelector('#syncUser').value.trim(),
     password: modal.querySelector('#syncPass').value,
     token: modal.querySelector('#syncToken').value.trim(),
+    includeMeshes: modal.querySelector('#syncIncludeMeshes').checked,
     lastSyncAt: getState().syncConfig?.lastSyncAt || ''
   })
   modal.querySelector('#saveSyncConfig').onclick = async () => {
@@ -521,13 +617,14 @@ export function openSettingsModal(ctx) {
     btn.disabled = true
     btn.textContent = '同步中…'
     try {
-      const res = await runBidirectionalSync(getState(), cfg)
+      const res = await runBidirectionalSync(getState(), cfg, { includeMeshes: cfg.includeMeshes })
       const st = res.stats
+      const conflictHint = st.conflicts ? `（检测到 ${st.conflicts} 处并发编辑已按最新时间自动合并）` : ''
       onStateReplaced(
         res.state,
         res.createdRemote
           ? '首次同步完成，已上传本机快照'
-          : `同步完成：新增 ${st.addedItems} 件、更新 ${st.updatedItems} 件、备忘 +${st.addedNotes}`
+          : `同步完成：物品 +${st.addedItems}/更新${st.updatedItems}/删${st.deletedItems} · 空间更新${st.updatedSpaces}${conflictHint}`
       )
     } catch (e) {
       toast('同步失败：' + e.message)
@@ -608,13 +705,8 @@ export function openSettingsModal(ctx) {
     input.value = ''
     renderMembers()
   }
-  modal.querySelector('#exportFamilyShare').onclick = async () => {
-    const bundle = await buildFamilyShareBundle(getState())
-    triggerDownload(
-      new Blob([JSON.stringify(bundle)], { type: 'application/json' }),
-      defaultFamilyShareFilename(getState())
-    )
-    toast(`已导出家庭共享包（${bundle.items.length} 件共享物品，私密物品已自动排除）`)
+  modal.querySelector('#exportFamilyShare').onclick = () => {
+    openFamilyExportPreviewModal(ctx)
   }
   modal.querySelector('#importFamilyShare').onclick = () => {
     const input = document.createElement('input')

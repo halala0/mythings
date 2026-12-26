@@ -8,12 +8,45 @@ import {
 } from './db'
 import { blobToDataUrl, createThumbnailBlob, dataUrlToBlob, date } from './utils'
 
-export async function buildFamilyShareBundle(state, { sharedBy = '' } = {}) {
+export const NOTE_VISIBILITY_OPTIONS = [
+  { key: 'private', label: '🔒 仅自己可见' },
+  { key: 'family', label: '👨‍👩‍👧 家庭共享' },
+  { key: 'member', label: '👤 指定成员可见' }
+]
+
+export function filterShareableFamilyData(state, { targetMember = '' } = {}) {
+  const allItems = state.items || []
+  const allNotes = state.notes || []
+
+  const sharedItems = allItems.filter(it => it.shared !== false)
+  const excludedPrivateItems = allItems.length - sharedItems.length
+  const sharedIds = new Set(sharedItems.map(it => it.id))
+
+  // Privacy-first: ONLY export notes explicitly marked 'family' or 'member' (matching recipient),
+  // AND if linked to a private item, never export it!
+  const sharedNotes = allNotes.filter(n => {
+    const vis = n.visibility || 'private'
+    if (vis === 'private') return false
+    if (vis === 'member' && targetMember && n.visibleTo && n.visibleTo !== targetMember) {
+      return false
+    }
+    if (n.link && !sharedIds.has(n.link)) return false
+    return true
+  })
+  const excludedPrivateNotes = allNotes.length - sharedNotes.length
+
+  return {
+    sharedItems,
+    sharedNotes,
+    excludedPrivateItems,
+    excludedPrivateNotes
+  }
+}
+
+export async function buildFamilyShareBundle(state, { sharedBy = '', targetMember = '' } = {}) {
   const familyName = state.family?.name || '我的家'
   const sender = sharedBy || state.family?.activeMember || '我'
-  const sharedItems = (state.items || []).filter(it => it.shared !== false)
-  const sharedIds = new Set(sharedItems.map(it => it.id))
-  const sharedNotes = (state.notes || []).filter(n => !n.link || sharedIds.has(n.link))
+  const { sharedItems, sharedNotes } = filterShareableFamilyData(state, { targetMember })
 
   const media = {}
   for (const item of sharedItems) {
@@ -35,6 +68,7 @@ export async function buildFamilyShareBundle(state, { sharedBy = '' } = {}) {
     exportedAt: new Date().toISOString(),
     familyName,
     sharedBy: sender,
+    targetMember: targetMember || '',
     members: state.family?.members || ['我', '家人'],
     spaces: state.spaces || [],
     categories: state.categories || [],
@@ -65,7 +99,7 @@ export function validateFamilyShareBundle(parsed) {
 /**
  * Idempotent family share merge: matches shared items by stable `uid`
  * so repeated exchanges update items in place without duplicating them,
- * and NEVER touches local private (`shared === false`) items.
+ * and NEVER touches local private (`shared === false`) items or private notes.
  */
 export function mergeFamilyBundleIntoState(localState, bundle) {
   const valid = validateFamilyShareBundle(bundle)
@@ -90,7 +124,6 @@ export function mergeFamilyBundleIntoState(localState, bundle) {
 
     if (existingIdx !== undefined) {
       const localItem = mergedItems[existingIdx]
-      // Never overwrite a locally marked private item
       if (localItem.shared === false) continue
       const remTs = Date.parse(rawItem.updatedAt || '') || 0
       const locTs = Date.parse(localItem.updatedAt || '') || 0
@@ -109,7 +142,6 @@ export function mergeFamilyBundleIntoState(localState, bundle) {
       }
     } else {
       const assignedId = nextId++
-      indexByUid.set(uid, mergedItems.length)
       mergedItems.unshift({
         ...rawItem,
         id: assignedId,
@@ -118,7 +150,6 @@ export function mergeFamilyBundleIntoState(localState, bundle) {
         shared: true,
         demo: false
       })
-      // Re-index after unshift
       indexByUid.clear()
       mergedItems.forEach((it, idx) => indexByUid.set(it.uid || `legacy-${it.id}`, idx))
       idMap.set(rawItem.id, assignedId)
@@ -143,16 +174,15 @@ export function mergeFamilyBundleIntoState(localState, bundle) {
       ...n,
       id: noteSeed++,
       uid: nUid,
+      visibility: n.visibility === 'member' ? 'member' : 'family',
       link: n.link && idMap.has(n.link) ? idMap.get(n.link) : 0
     })
   }
 
   const members = [
-    ...new Set([
-      ...(localState.family?.members || ['我', '家人']),
-      ...(valid.members || []),
-      valid.sharedBy
-    ].filter(Boolean))
+    ...new Set(
+      [...(localState.family?.members || ['我', '家人']), ...(valid.members || []), valid.sharedBy].filter(Boolean)
+    )
   ]
 
   return {
@@ -214,6 +244,6 @@ export async function importFamilyShareText(localState, jsonText) {
   return { state: finalState, stats }
 }
 
-export function defaultFamilyShareFilename(state) {
+export function defaultFamilyShareFilename() {
   return `mythings-family-${date()}.json`
 }

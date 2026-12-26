@@ -102,12 +102,13 @@ export function openSpaceFormModal(ctx, { editSpace = null, defaultParentId = nu
     const ic = String(fd.get('icon') || '📦')
     if (!name) return
 
+    const nowIso = new Date().toISOString()
     if (editSpace) {
       await onMutate(
         latest => ({
           ...latest,
           spaces: latest.spaces.map(s =>
-            s.id === editSpace.id ? { ...s, name, parentId, icon: ic } : s
+            s.id === editSpace.id ? { ...s, name, parentId, icon: ic, updatedAt: nowIso } : s
           )
         }),
         '空间已更新'
@@ -120,7 +121,7 @@ export function openSpaceFormModal(ctx, { editSpace = null, defaultParentId = nu
           ...latest,
           spaces: [
             ...latest.spaces,
-            { id: newId, name, icon: ic, parentId, hasPhoto: false, pins: [] }
+            { id: newId, name, icon: ic, parentId, hasPhoto: false, updatedAt: nowIso, pins: [] }
           ]
         }),
         `已创建空间「${name}」`
@@ -183,11 +184,14 @@ function openPinModal(space, x, y, ctx) {
       childSpaceId,
       itemId
     }
+    const nowIso = new Date().toISOString()
     await onMutate(
       latest => ({
         ...latest,
         spaces: latest.spaces.map(s =>
-          s.id === space.id ? { ...s, pins: [...(s.pins || []), pin] } : s
+          s.id === space.id
+            ? { ...s, updatedAt: nowIso, pins: [...(s.pins || []), pin] }
+            : s
         )
       }),
       '已添加实景标注点'
@@ -540,11 +544,12 @@ export function renderSpacesPage(container, ctx) {
           c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
           img.close()
           const blob = await canvasToBlob(c, 'image/webp', 0.88)
+          const nowIso = new Date().toISOString()
           await onMutate(
             latest => ({
               ...latest,
               spaces: latest.spaces.map(s =>
-                s.id === activeSpace.id ? { ...s, hasPhoto: true } : s
+                s.id === activeSpace.id ? { ...s, hasPhoto: true, updatedAt: nowIso } : s
               )
             }),
             '已上传空间实景照片',
@@ -569,11 +574,12 @@ export function renderSpacesPage(container, ctx) {
     if (removePhoto) {
       removePhoto.onclick = async () => {
         pinMode = false
+        const nowIso = new Date().toISOString()
         await onMutate(
           latest => ({
             ...latest,
             spaces: latest.spaces.map(s =>
-              s.id === activeSpace.id ? { ...s, hasPhoto: false, pins: [] } : s
+              s.id === activeSpace.id ? { ...s, hasPhoto: false, updatedAt: nowIso, pins: [] } : s
             )
           }),
           '已移除空间照片',
@@ -616,12 +622,13 @@ export function renderSpacesPage(container, ctx) {
         btn.onclick = async e => {
           e.stopPropagation()
           const pinId = btn.dataset.delPin
+          const nowIso = new Date().toISOString()
           await onMutate(
             latest => ({
               ...latest,
               spaces: latest.spaces.map(s =>
                 s.id === activeSpace.id
-                  ? { ...s, pins: (s.pins || []).filter(p => p.id !== pinId) }
+                  ? { ...s, updatedAt: nowIso, pins: (s.pins || []).filter(p => p.id !== pinId) }
                   : s
               )
             }),

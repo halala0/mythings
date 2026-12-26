@@ -1860,7 +1860,8 @@ form:has(#photoTools:not([hidden])) .icons {
   font-size: 11px;
 }
 
-.repeatBadge {
+.repeatBadge,
+.visBadge {
   display: inline-block;
   font-style: normal;
   font-size: 11px;
@@ -1869,8 +1870,31 @@ form:has(#photoTools:not([hidden])) .icons {
   background: #eee9ff;
   border-radius: 999px;
   padding: 2px 8px;
-  margin-left: 8px;
+  margin-left: 6px;
   vertical-align: 1px;
+}
+
+.visBadge {
+  color: #1f6b52;
+  background: #e3f7ef;
+}
+
+.reminderCenter {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.reminderCenter summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.reminderCenterBody {
+  margin-top: 12px;
 }
 
 .reminderGroup {

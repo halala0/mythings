@@ -19,9 +19,19 @@ import {
   snapshotItemBundle,
   subscribeSync
 } from './src/db'
+import { NOTE_VISIBILITY_OPTIONS } from './src/family'
 import { openSettingsModal } from './src/settings'
-import { hapticTap, registerPwaServiceWorker } from './src/native'
-import { checkAndDispatchNotifications, syncAllNotifications } from './src/notify'
+import {
+  buildNotificationSchedule,
+  hapticTap,
+  registerNativeBackButton,
+  registerPwaServiceWorker
+} from './src/native'
+import {
+  checkAndDispatchNotifications,
+  sendTestNotification,
+  syncAllNotifications
+} from './src/notify'
 import {
   destroyActiveRoom3D,
   openSpaceFormModal,
@@ -916,11 +926,17 @@ function renderNotesSection() {
   const rows = filtered
     .map(n => {
       const rep = getRepeatMeta(n.repeat)
+      const visBadge =
+        n.visibility === 'family'
+          ? '<em class="visBadge">👨‍👩‍👧 共享</em>'
+          : n.visibility === 'member'
+          ? `<em class="visBadge">👤 ${esc(n.visibleTo || '成员')}</em>`
+          : ''
       return `<div class="entry">
         <button data-note="${n.id}">
           <span class="${n.done ? 'done' : ''}">${esc(n.text)}${
             rep.key !== 'none' ? `<em class="repeatBadge">🔁 ${rep.label}</em>` : ''
-          }<small>${n.when ? esc(n.when.replace('T', ' ')) : ''}</small></span>
+          }${visBadge}<small>${n.when ? esc(n.when.replace('T', ' ')) : ''}</small></span>
         </button>
         ${findItem(n.link) ? `<button data-show="${n.link}">${esc(findItem(n.link).name)}</button>` : ''}
         <button class="soft" data-toggle="${n.id}">${n.done ? '撤销' : '完成'}</button>
@@ -1003,7 +1019,45 @@ function renderRemindersPage(soon) {
       </div>`
     : ''
 
+  const queue = buildNotificationSchedule(state)
+  const scheduled = queue.filter(e => e.scheduleState === 'scheduled')
+  const deferred = queue.filter(e => e.scheduleState === 'deferred')
+  const reminderCenterHtml = `
+    <details class="reminderCenter">
+      <summary>
+        <span>🔔 提醒管理中心 · 已排程 <b>${scheduled.length}</b> 条${
+          deferred.length ? `（另有 ${deferred.length} 条顺延）` : ''
+        }</span>
+      </summary>
+      <div class="reminderCenterBody">
+        <div class="row wrapRow" style="margin:0 0 10px">
+          <button type="button" class="soft slim" id="resyncNotifyBtn">重新同步提醒队列</button>
+          <button type="button" class="soft slim" id="centerTestNotify">发送测试通知</button>
+          <button type="button" class="soft slim" id="openNotifySettings">通知设置</button>
+        </div>
+        ${
+          queue.length
+            ? queue
+                .slice(0, 12)
+                .map(ev => {
+                  const tag =
+                    ev.scheduleState === 'scheduled'
+                      ? '✓ 已排程'
+                      : ev.scheduleState === 'deferred'
+                      ? '⏳ 顺延'
+                      : '已过点'
+                  return `<div class="field" style="padding:7px 0"><span>${esc(ev.title)} · ${esc(
+                    ev.body.split('\n')[0].slice(0, 32)
+                  )} <small>[${tag}]</small></span><b>${esc(ev.at.replace('T', ' '))}</b></div>`
+                })
+                .join('')
+            : '<p class="hint">当前没有待触发的提醒计划</p>'
+        }
+      </div>
+    </details>`
+
   const content =
+    reminderCenterHtml +
     renderGroup('🔴 已过期', 'expired', expired) +
     renderGroup('🟠 7 天内紧急处理', 'urgent', urgent) +
     renderGroup('🟡 即将到期', 'upcoming', upcoming) +
@@ -1011,6 +1065,23 @@ function renderRemindersPage(soon) {
 
   $('section').innerHTML =
     content || '<p class="hint">暂无临期、过期或待归还物品</p>'
+
+  const resyncBtn = $('#resyncNotifyBtn')
+  if (resyncBtn) {
+    resyncBtn.onclick = async () => {
+      const r = await syncAllNotifications(state)
+      toast(`提醒队列已刷新（已排程 ${r?.scheduled ?? scheduled.length} 条）`)
+    }
+  }
+  const testBtn = $('#centerTestNotify')
+  if (testBtn) {
+    testBtn.onclick = () => {
+      if (sendTestNotification()) toast('已发送测试通知')
+      else toast('请在「数据与设置」中先开启通知权限（需 127.0.0.1 或原生 App）')
+    }
+  }
+  const openSetBtn = $('#openNotifySettings')
+  if (openSetBtn) openSetBtn.onclick = () => openSettings()
 }
 
 function render() {
@@ -1839,6 +1910,8 @@ async function openEditModal(a = {}) {
 
 function openNoteModal(n = {}) {
   const currentRepeat = n.repeat || 'none'
+  const currentVis = n.visibility || 'private'
+  const members = state.family?.members || ['我', '家人']
   openModal(
     n.id ? '编辑备忘' : '新建备忘',
     `<form>
@@ -1850,6 +1923,25 @@ function openNoteModal(n = {}) {
             ${REPEAT_OPTIONS.map(
               r => `<option value="${r.key}" ${currentRepeat === r.key ? 'selected' : ''}>${r.label}</option>`
             ).join('')}
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>隐私权限（家庭共享隔离）
+          <select name="visibility">
+            ${NOTE_VISIBILITY_OPTIONS.map(
+              v => `<option value="${v.key}" ${currentVis === v.key ? 'selected' : ''}>${v.label}</option>`
+            ).join('')}
+          </select>
+        </label>
+        <label id="visibleToWrap" ${currentVis === 'member' ? '' : 'hidden'}>指定可见成员
+          <select name="visibleTo">
+            ${members
+              .map(
+                m =>
+                  `<option value="${esc(m)}" ${(n.visibleTo || members[0]) === m ? 'selected' : ''}>${esc(m)}</option>`
+              )
+              .join('')}
           </select>
         </label>
       </div>
@@ -1868,6 +1960,11 @@ function openNoteModal(n = {}) {
     </form>
     ${n.id ? '<button class="wide danger" id="del">删除备忘</button>' : ''}`
   )
+
+  const form = $('form')
+  form.visibility.onchange = () => {
+    $('#visibleToWrap').hidden = form.visibility.value !== 'member'
+  }
 
   if (n.id) {
     $('#del').onclick = () => {
@@ -1896,6 +1993,7 @@ function openNoteModal(n = {}) {
     const f = e.target
     const text = f.task.value.trim()
     if (!text) return
+    const vis = f.visibility?.value || 'private'
     const entry = {
       id: n.id || Date.now() + Math.floor(Math.random() * 1000),
       uid: n.uid || `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1903,6 +2001,8 @@ function openNoteModal(n = {}) {
       text,
       when: f.when.value,
       repeat: f.repeat.value || 'none',
+      visibility: vis,
+      visibleTo: vis === 'member' ? f.visibleTo?.value || '' : '',
       link: Number(f.link.value),
       done: Boolean(n.done)
     }
@@ -2146,6 +2246,13 @@ loadAndMigrateState()
     render()
     if (params.get('action') === 'add') openEditModal()
     registerPwaServiceWorker()
+    registerNativeBackButton(() => {
+      if (modal.open) modal.close()
+      else if (page !== 'home') {
+        page = 'home'
+        render()
+      }
+    })
     syncAllNotifications(state)
   })
   .catch(() => {

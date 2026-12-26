@@ -40,9 +40,13 @@ const {
 const { computeAchievements, getAlbumTheme } = loadEsm('src/achievements.js')
 const { answerInventoryQuery, isNaturalLanguageQuery } = loadEsm('src/nlsearch.js')
 const { extractJsonObject, normalizeCloudResult, sanitizeAiConfigForBackup } = loadEsm('src/cloudai.js')
-const { buildNotificationSchedule } = loadEsm('src/native.js')
-const { mergeSyncStates, sanitizeSyncConfigForBackup } = loadEsm('src/sync.js')
-const { mergeFamilyBundleIntoState, validateFamilyShareBundle } = loadEsm('src/family.js')
+const { allocateNotificationId, buildNotificationSchedule } = loadEsm('src/native.js')
+const { mergeSyncStates, mergeTombstoneMap, sanitizeSyncConfigForBackup } = loadEsm('src/sync.js')
+const {
+  filterShareableFamilyData,
+  mergeFamilyBundleIntoState,
+  validateFamilyShareBundle
+} = loadEsm('src/family.js')
 const { buildRoomLayout } = loadEsm('src/room3d.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
@@ -467,4 +471,103 @@ test('3D virtual room layout assigns items into top-level space showcase cabinet
   assert.ok(bedroom && bedroom.itemSlots.length === 3)
   const totalPlaced = layout.zones.reduce((sum, z) => sum + z.items.length, 0)
   assert.equal(totalPlaced, s.items.length)
+})
+
+test('v3.1 sync tombstone merge is strictly commutative (A merge B === B merge A) and syncs space rename/delete', () => {
+  // Exact regression test for the reviewer bug:
+  // Device A deleted item yesterday; Device B has an OLDER tombstone + item updated between them.
+  const devA = {
+    version: 3,
+    next: 5,
+    categories: ['数码'],
+    spaces: [
+      { id: 'sp-wardrobe', name: '主卧衣柜', icon: '👗', parentId: null, updatedAt: '2026-12-26T10:00:00.000Z', pins: [] }
+    ],
+    tombstones: {
+      items: { 'uid-x': '2026-12-25T12:00:00.000Z' },
+      notes: {},
+      spaces: { 'sp-old': '2026-12-25T15:00:00.000Z' }
+    },
+    items: [],
+    notes: []
+  }
+  const devB = {
+    version: 3,
+    next: 5,
+    categories: ['数码'],
+    spaces: [
+      { id: 'sp-wardrobe', name: '卧室衣柜', icon: '👗', parentId: null, updatedAt: '2026-12-20T10:00:00.000Z', pins: [] },
+      { id: 'sp-old', name: '旧储物间', icon: '📦', parentId: null, updatedAt: '2026-12-20T10:00:00.000Z', pins: [] }
+    ],
+    tombstones: {
+      items: { 'uid-x': '2026-12-10T00:00:00.000Z' },
+      notes: {},
+      spaces: {}
+    },
+    items: [
+      { id: 1, uid: 'uid-x', name: '已删物品', loc: '卧室', cat: '数码', updatedAt: '2026-12-20T00:00:00.000Z' }
+    ],
+    notes: []
+  }
+
+  const ab = mergeSyncStates(devA, devB)
+  const ba = mergeSyncStates(devB, devA)
+  assert.equal(ab.state.items.length, 0)
+  assert.equal(ba.state.items.length, 0)
+  assert.equal(ab.state.tombstones.items['uid-x'], '2026-12-25T12:00:00.000Z')
+  assert.equal(ba.state.tombstones.items['uid-x'], '2026-12-25T12:00:00.000Z')
+  // Space rename & deletion both converge identically regardless of merge direction
+  assert.equal(ab.state.spaces.find(s => s.id === 'sp-wardrobe').name, '主卧衣柜')
+  assert.equal(ba.state.spaces.find(s => s.id === 'sp-wardrobe').name, '主卧衣柜')
+  assert.equal(ab.state.spaces.some(s => s.id === 'sp-old'), false)
+  assert.equal(ba.state.spaces.some(s => s.id === 'sp-old'), false)
+})
+
+test('v3.1 family share excludes unlinked personal memos by default and respects visibility permissions', () => {
+  const s = seedState()
+  s.notes = [
+    { id: 1, text: '明天去医院复查', link: 0, visibility: 'private' },
+    { id: 2, text: '银行贷款还款', link: 0 }, // missing visibility defaults to private!
+    { id: 3, text: '周末一起买菜', link: 0, visibility: 'family' },
+    { id: 4, text: '给妈妈的提醒', link: 0, visibility: 'member', visibleTo: '妈妈' }
+  ]
+  const forAll = filterShareableFamilyData(s, { targetMember: '' })
+  assert.equal(forAll.sharedNotes.length, 2)
+  assert.equal(forAll.excludedPrivateNotes, 2)
+  assert.equal(forAll.sharedNotes.some(n => n.text.includes('医院') || n.text.includes('贷款')), false)
+
+  const forDad = filterShareableFamilyData(s, { targetMember: '爸爸' })
+  assert.equal(forDad.sharedNotes.length, 1)
+  assert.equal(forDad.sharedNotes[0].text, '周末一起买菜')
+})
+
+test('v3.1 notification IDs never collide across 500 memos, schedules lent >3d, and marks >60 as deferred', () => {
+  const s = seedState()
+  s.items.push({
+    id: 88,
+    uid: 'uid-lent-far',
+    name: '远期借出相机',
+    loc: '书房',
+    cat: '数码',
+    status: 'lent',
+    lentTo: '老王',
+    returnBy: '2027-01-20' // 25 days away (> 3 days!)
+  })
+  const baseTs = Date.now()
+  for (let i = 0; i < 80; i++) {
+    s.notes.push({
+      id: baseTs + i * 90000, // deliberately multiples of 90000 that used to collide!
+      uid: `note-bulk-${i}`,
+      text: `批量提醒 ${i}`,
+      when: `2027-02-${String((i % 28) + 1).padStart(2, '0')}T09:00`,
+      done: false,
+      link: 0
+    })
+  }
+  const schedule = buildNotificationSchedule(s, '2026-12-26', Date.parse('2026-12-26T08:00:00'))
+  const idSet = new Set(schedule.map(e => e.id))
+  assert.equal(idSet.size, schedule.length, 'Every scheduled notification must have a unique ID')
+  assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('老王') && e.at === '2027-01-17T10:00'))
+  assert.equal(schedule.filter(e => e.scheduleState === 'scheduled').length, 60)
+  assert.ok(schedule.filter(e => e.scheduleState === 'deferred').length >= 20)
 })

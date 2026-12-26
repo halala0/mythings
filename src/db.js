@@ -197,6 +197,7 @@ export function normalizeState(raw) {
           icon: String(s.icon || '📦'),
           parentId: s.parentId ? String(s.parentId) : null,
           hasPhoto: Boolean(s.hasPhoto),
+          updatedAt: String(s.updatedAt || '2026-01-01T00:00:00.000Z'),
           pins: Array.isArray(s.pins)
             ? s.pins.map(p => ({
                 id: String(p.id),
@@ -223,7 +224,9 @@ export function normalizeState(raw) {
         returnBy: String(item.returnBy || ''),
         spaceId: item.spaceId ? String(item.spaceId) : '',
         locHistory: Array.isArray(item.locHistory) ? item.locHistory.slice(-30) : [],
-        qty: Number.isFinite(Number(item.qty)) && Number(item.qty) > 0 ? Number(item.qty) : 1,
+        qty: Number.isFinite(Number(item.qty)) && Number(item.qty) >= 0 ? Number(item.qty) : 1,
+        unit: String(item.unit || ''),
+        minQty: Math.max(0, Math.min(9999, Math.round(Number(item.minQty) || 0))),
         price: item.price ?? '',
         memo: item.memo ?? '',
         buy: item.buy || '',
@@ -244,7 +247,9 @@ export function normalizeState(raw) {
         ...n,
         uid: String(n.uid || `note-${n.id}`),
         updatedAt: String(n.updatedAt || '2026-01-01T00:00:00.000Z'),
-        repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none'
+        repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none',
+        visibility: ['private', 'family', 'member'].includes(n.visibility) ? n.visibility : 'private',
+        visibleTo: String(n.visibleTo || '')
       }))
     : []
   const theme = raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : 'auto'
@@ -278,7 +283,8 @@ export function normalizeState(raw) {
   }
   const tombstones = {
     items: raw.tombstones?.items && typeof raw.tombstones.items === 'object' ? { ...raw.tombstones.items } : {},
-    notes: raw.tombstones?.notes && typeof raw.tombstones.notes === 'object' ? { ...raw.tombstones.notes } : {}
+    notes: raw.tombstones?.notes && typeof raw.tombstones.notes === 'object' ? { ...raw.tombstones.notes } : {},
+    spaces: raw.tombstones?.spaces && typeof raw.tombstones.spaces === 'object' ? { ...raw.tombstones.spaces } : {}
   }
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
@@ -403,8 +409,12 @@ export async function mutateState(mutator, options = {}) {
         const next = normalizeState({ ...mutated, rev: (latest.rev || 0) + 1 })
 
         const nowIso = new Date().toISOString()
+        const nextItemsById = new Map(next.items.map(x => [x.id, x]))
+        const nextNoteIds = new Set(next.notes.map(n => n.id))
+        const nextSpaceIds = new Set(next.spaces.map(s => s.id))
+
         for (const oldItem of latest.items) {
-          const updated = next.items.find(x => x.id === oldItem.id)
+          const updated = nextItemsById.get(oldItem.id)
           if (!updated) {
             removedItemIds.push(oldItem.id)
             if (oldItem.uid) next.tombstones.items[oldItem.uid] = nowIso
@@ -422,14 +432,15 @@ export async function mutateState(mutator, options = {}) {
           }
         }
         for (const oldNote of latest.notes) {
-          if (!next.notes.some(n => n.id === oldNote.id) && oldNote.uid) {
+          if (!nextNoteIds.has(oldNote.id) && oldNote.uid) {
             next.tombstones.notes[oldNote.uid] = nowIso
           }
         }
 
         for (const oldSpace of latest.spaces) {
-          if (!next.spaces.some(s => s.id === oldSpace.id)) {
+          if (!nextSpaceIds.has(oldSpace.id)) {
             removedSpaceIds.push(oldSpace.id)
+            next.tombstones.spaces[oldSpace.id] = nowIso
             store.delete(getMediaKey('space-photo', oldSpace.id))
           }
         }
@@ -619,6 +630,14 @@ async function captureDatabaseSnapshot() {
     state,
     media
   }
+}
+
+export async function saveRollbackSnapshotNow() {
+  const snap = await captureDatabaseSnapshot()
+  if (snap && snap.state) {
+    await putRawRecord(ROLLBACK_KEY, snap)
+  }
+  return snap
 }
 
 export async function getRollbackInfo() {

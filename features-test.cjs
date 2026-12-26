@@ -310,15 +310,17 @@ const fs = require('fs')
     await p.click('#saveAiConfig')
     await p.click('#close')
 
-    // 12. Test v2.1 Family sharing: private item exclusion + idempotent family bundle export/import + Sync UI
+    // 12. Test v2.1 + v3.1 Family sharing preview modal (excludes private memos!) + Sync UI
     await p.locator('#settingsBtn').click()
     await p.fill('#newMemberInput', '妈妈')
     await p.click('#addMemberBtn')
     await p.waitForSelector('.tag:has-text("妈妈")')
 
+    await p.click('#exportFamilyShare')
+    await p.waitForSelector('text=隐私保护核对')
     const [familyDl] = await Promise.all([
       p.waitForEvent('download'),
-      p.click('#exportFamilyShare')
+      p.click('#confirmFamilyExport')
     ])
     assert.match(familyDl.suggestedFilename(), /^mythings-family-.*\.json$/)
 
