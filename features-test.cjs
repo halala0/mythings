@@ -258,18 +258,45 @@ const fs = require('fs')
     await p.waitForSelector('#toast:has-text("2027-01-26 10:00")')
     await p.waitForSelector('text=2027-01-26 10:00')
 
-    // 9. Test 3D viewer zoom & reset controls on preset model
+    // 9. Test v1.5 Dark Mode toggle, Deck & Timeline views, Album cover + Achievements, and Poster export
+    await p.locator('#themeBtn').click()
+    const darkAttr = await p.evaluate(() => document.documentElement.dataset.theme)
+    assert.equal(darkAttr, 'dark')
+    await p.locator('#themeBtn').click()
+    assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), 'light')
+
     await p.locator('nav [data-page="0"]').click()
+    await p.locator('.viewSwitch [data-view="deck"]').click()
+    await p.waitForSelector('.deckStage')
+    await p.click('#deckNext')
+    await p.locator('.viewSwitch [data-view="timeline"]').click()
+    await p.waitForSelector('.timelineList')
+    await p.locator('.viewSwitch [data-view="grid"]').click()
+
+    await p.locator('#openAlbumSettings').click()
+    await p.waitForSelector('.achieveGrid .achieveCard')
+    await p.fill('#albumTitleInput', '我的潮玩手办馆')
+    await p.selectOption('#albumCoverSelect', 'obsidian')
+    await p.click('#saveAppearance')
+    await p.click('#close')
+    await p.waitForSelector('.albumTitle:has-text("我的潮玩手办馆")')
+
+    // 10. Test 3D viewer zoom, reset, and share poster PNG download
     await p.locator('[data-show="2"]').first().click()
     await p.waitForSelector('canvas')
     await p.waitForSelector('#viewTools:not([hidden])')
     await p.click('#zoomIn')
     await p.click('#zoomOut')
     await p.click('#resetView')
+    const [posterDl] = await Promise.all([
+      p.waitForEvent('download'),
+      p.click('#sharePoster')
+    ])
+    assert.match(posterDl.suggestedFilename(), /-poster\.png$/)
     await p.click('#close')
 
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 + v1.3 + v1.4 features passed')
+    console.log('all v1.2 + v1.3 + v1.4 + v1.5 features passed')
   } finally {
     await b.close()
   }

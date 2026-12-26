@@ -1,5 +1,6 @@
 import { readLabel } from './label'
 import { recognize } from './recognition'
+import { computeAchievements, getAlbumTheme } from './src/achievements'
 import {
   buildBackupPayload,
   buildIcsCalendar,
@@ -50,6 +51,7 @@ const main = $('main')
 const toastEl = $('#toast')
 const motion = matchMedia('(prefers-reduced-motion: reduce)')
 const coarsePointer = matchMedia('(pointer: coarse)')
+const colorSchemeDark = matchMedia('(prefers-color-scheme: dark)')
 
 const NAV_TABS = [
   { id: 'home', label: '首页', iconIndex: 9 },
@@ -66,6 +68,8 @@ let statusFilter = '全部状态'
 let locFilter = '全部位置'
 let locMenuOpen = false
 let sortBy = 'recent'
+let galleryView = 'grid' // 'grid' | 'deck' | 'timeline'
+let deckIndex = 0
 let query = ''
 let noteQuery = ''
 let noteOnlyTodo = false
@@ -205,6 +209,19 @@ function sortItems(list) {
   }
   return copy
 }
+
+function applyTheme() {
+  const pref = state?.theme || 'auto'
+  const resolved = pref === 'auto' ? (colorSchemeDark.matches ? 'dark' : 'light') : pref
+  document.documentElement.dataset.theme = resolved
+  const btn = $('#themeBtn')
+  if (btn) {
+    btn.textContent = resolved === 'dark' ? '☀️' : '🌙'
+    btn.title = resolved === 'dark' ? '切换浅色模式' : '切换深色模式'
+  }
+}
+
+colorSchemeDark.addEventListener('change', () => applyTheme())
 
 function cardHtml(a) {
   const checked = selectedIds.has(a.id)
@@ -506,6 +523,11 @@ function renderGrid() {
         <option value="loc" ${sortBy === 'loc' ? 'selected' : ''}>按位置分组</option>
         <option value="cat" ${sortBy === 'cat' ? 'selected' : ''}>按分类排序</option>
       </select>
+      <div class="viewSwitch" role="group" aria-label="切换浏览模式">
+        <button type="button" class="${galleryView === 'grid' ? 'on' : ''}" data-view="grid">网格</button>
+        <button type="button" class="${galleryView === 'deck' ? 'on' : ''}" data-view="deck">卡堆</button>
+        <button type="button" class="${galleryView === 'timeline' ? 'on' : ''}" data-view="timeline">时间轴</button>
+      </div>
       <button type="button" class="soft slim ${batchMode ? 'on' : ''}" id="toggleBatch">${
         batchMode ? '完成批量' : '批量管理'
       }</button>
@@ -524,12 +546,110 @@ function renderGrid() {
         : ''
     }`
 
-  $('section').innerHTML =
-    toolbar +
-    '<div class="grid">' +
-    list.map(cardHtml).join('') +
-    '</div>' +
-    (!list.length ? '<p class="hint">这里还没有物品，试试其他分类或添加一件。</p>' : '')
+  const album = state.album || { title: '我的收藏', subtitle: '把日常物品变成可把玩的 3D 闪卡', cover: 'aurora' }
+  const coverTheme = getAlbumTheme(album.cover)
+  const ach = computeAchievements(state)
+  const albumBanner = `
+    <div class="albumBanner" style="background:${coverTheme.grad}">
+      <div>
+        <div class="albumTitle">${esc(album.title)}</div>
+        <div class="albumSub">${esc(album.subtitle)}</div>
+      </div>
+      <button type="button" class="albumPill" id="openAlbumSettings">🏆 成就 ${ach.unlockedCount}/${ach.totalCount} · 自定义封面</button>
+    </div>`
+
+  let bodyHtml = ''
+  if (!list.length) {
+    bodyHtml = '<p class="hint">这里还没有物品，试试其他分类或添加一件。</p>'
+  } else if (galleryView === 'deck') {
+    if (deckIndex >= list.length) deckIndex = 0
+    if (deckIndex < 0) deckIndex = list.length - 1
+    const visible = [0, 1, 2]
+      .map(offset => ({ item: list[(deckIndex + offset) % list.length], offset }))
+      .filter((v, idx, arr) => arr.findIndex(x => x.item.id === v.item.id) === idx)
+      .reverse()
+    bodyHtml = `
+      <div class="deckView">
+        <div class="deckStage" id="deckStage">
+          ${visible
+            .map(
+              ({ item, offset }) =>
+                `<div class="deckSlot offset-${offset}">${cardHtml(item)}</div>`
+            )
+            .join('')}
+        </div>
+        <div class="deckControls">
+          <button type="button" class="soft slim" id="deckPrev">← 上一张</button>
+          <span class="deckCounter">${deckIndex + 1} / ${list.length}</span>
+          <button type="button" class="soft slim" id="deckNext">下一张 →</button>
+        </div>
+      </div>`
+  } else if (galleryView === 'timeline') {
+    const groups = new Map()
+    for (const item of list) {
+      const key = item.buy ? item.buy.slice(0, 7) : '未标注购入日期'
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(item)
+    }
+    const sortedKeys = [...groups.keys()].sort((a, b) => {
+      if (a === '未标注购入日期') return 1
+      if (b === '未标注购入日期') return -1
+      return b.localeCompare(a)
+    })
+    bodyHtml = `<div class="timelineList">
+      ${sortedKeys
+        .map(
+          key => `<div class="timelineGroup">
+            <div class="timelineDate"><span>✦</span><b>${esc(key)}</b><small>${groups.get(key).length} 件</small></div>
+            <div class="grid">${groups.get(key).map(cardHtml).join('')}</div>
+          </div>`
+        )
+        .join('')}
+    </div>`
+  } else {
+    bodyHtml = '<div class="grid">' + list.map(cardHtml).join('') + '</div>'
+  }
+
+  $('section').innerHTML = albumBanner + toolbar + bodyHtml
+
+  const albumBtn = $('#openAlbumSettings')
+  if (albumBtn) albumBtn.onclick = () => openSettings()
+
+  document.querySelectorAll('.viewSwitch [data-view]').forEach(btn => {
+    btn.onclick = () => {
+      galleryView = btn.dataset.view
+      if (galleryView !== 'grid') {
+        batchMode = false
+        selectedIds.clear()
+      }
+      renderGrid()
+    }
+  })
+
+  if (galleryView === 'deck' && list.length) {
+    const goNext = () => {
+      deckIndex = (deckIndex + 1) % list.length
+      renderGrid()
+    }
+    const goPrev = () => {
+      deckIndex = (deckIndex - 1 + list.length) % list.length
+      renderGrid()
+    }
+    $('#deckNext').onclick = goNext
+    $('#deckPrev').onclick = goPrev
+    const stage = $('#deckStage')
+    let swipeX = null
+    stage.onpointerdown = e => {
+      swipeX = e.clientX
+    }
+    stage.onpointerup = e => {
+      if (swipeX === null) return
+      const dx = e.clientX - swipeX
+      swipeX = null
+      if (dx < -45) goNext()
+      else if (dx > 45) goPrev()
+    }
+  }
 
   $('#locFilterBtn').onclick = ev => {
     ev.stopPropagation()
@@ -757,6 +877,7 @@ function renderRemindersPage(soon) {
 }
 
 function render() {
+  applyTheme()
   const { items, notes } = state
   const threshold = state.dueThreshold || 30
   const soon = items
@@ -1672,6 +1793,12 @@ document.addEventListener('click', e => {
     removeItems(x => x.demo, { skipConfirm: false })
   } else if (b.id === 'openSettings' || b.id === 'settingsBtn') {
     openSettings()
+  } else if (b.id === 'themeBtn') {
+    const currentResolved = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+    const nextTheme = currentResolved === 'dark' ? 'light' : 'dark'
+    commitMutate(latest => ({ ...latest, theme: nextTheme }), nextTheme === 'dark' ? '已切换深色模式' : '已切换浅色模式', {
+      keepModal: true
+    })
   } else if (d.page !== undefined) {
     page = d.page === 'home' || d.page === 'spaces' ? d.page : Number(d.page)
     batchMode = false

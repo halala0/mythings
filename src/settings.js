@@ -1,3 +1,4 @@
+import { ALBUM_THEMES, computeAchievements } from './achievements'
 import {
   applyValidatedBackup,
   buildBackupPayload,
@@ -80,10 +81,44 @@ export function openSettingsModal(ctx) {
   const { modal, getState, openModal, toast, onStateReplaced, onMutate } = ctx
   const state = getState()
   const isFileOrigin = location.protocol === 'file:'
+  const album = state.album || { title: '我的收藏', subtitle: '把日常物品变成可把玩的 3D 闪卡', cover: 'aurora' }
 
   openModal(
     '数据与设置',
     `<div class="settings">
+      <section class="settingGroup">
+        <h3>外观主题与收藏册封面</h3>
+        <div class="row wrapRow">
+          <label>界面主题
+            <select id="themeSelect">
+              <option value="auto" ${state.theme === 'auto' ? 'selected' : ''}>跟随系统</option>
+              <option value="light" ${state.theme === 'light' ? 'selected' : ''}>浅色模式</option>
+              <option value="dark" ${state.theme === 'dark' ? 'selected' : ''}>深色模式</option>
+            </select>
+          </label>
+          <label>收藏册封面风格
+            <select id="albumCoverSelect">
+              ${ALBUM_THEMES.map(
+                t => `<option value="${t.key}" ${album.cover === t.key ? 'selected' : ''}>${t.label}</option>`
+              ).join('')}
+            </select>
+          </label>
+        </div>
+        <div class="row wrapRow">
+          <label>收藏册标题<input id="albumTitleInput" maxlength="24" value="${esc(album.title)}"></label>
+          <label>副标题<input id="albumSubInput" maxlength="50" value="${esc(album.subtitle)}"></label>
+        </div>
+        <button type="button" class="soft slim" id="saveAppearance">保存外观与封面</button>
+      </section>
+
+      <section class="settingGroup">
+        <div class="row between">
+          <h3>🏆 收藏成就与纪念徽章</h3>
+          <small id="achieveSummary" class="scanHelp" style="margin:0"></small>
+        </div>
+        <div id="achieveGrid" class="achieveGrid"></div>
+      </section>
+
       <section class="settingGroup">
         <h3>启动来源与跨入口迁移</h3>
         <p class="scanHelp">${
@@ -319,12 +354,39 @@ export function openSettingsModal(ctx) {
     toast('日历文件已导出')
   }
 
+  modal.querySelector('#saveAppearance').onclick = async () => {
+    const theme = modal.querySelector('#themeSelect').value
+    const cover = modal.querySelector('#albumCoverSelect').value
+    const title = modal.querySelector('#albumTitleInput').value.trim() || '我的收藏'
+    const subtitle = modal.querySelector('#albumSubInput').value.trim() || '把日常物品变成可把玩的 3D 闪卡'
+    await onMutate(
+      latest => ({ ...latest, theme, album: { title, subtitle, cover } }),
+      '外观与收藏册封面已更新',
+      { keepModal: true }
+    )
+  }
+
   const refreshStats = () => {
     getStorageStats()
       .then(s => {
         const el = modal.querySelector('#storageInfo')
-        if (!el) return
-        el.textContent = `共 ${getState().items.length} 件物品 · 图片缓存 ${s.photoCount} 份 (${formatBytes(s.photoBytes)}) · 3D 模型 ${s.meshCount} 个 (${formatBytes(s.meshBytes)})`
+        if (el) {
+          el.textContent = `共 ${getState().items.length} 件物品 · 图片缓存 ${s.photoCount} 份 (${formatBytes(s.photoBytes)}) · 3D 模型 ${s.meshCount} 个 (${formatBytes(s.meshBytes)})`
+        }
+        const ach = computeAchievements(getState(), s)
+        const summary = modal.querySelector('#achieveSummary')
+        const grid = modal.querySelector('#achieveGrid')
+        if (summary) summary.textContent = `已解锁 ${ach.unlockedCount} / ${ach.totalCount}`
+        if (grid) {
+          grid.innerHTML = ach.list
+            .map(
+              a => `<div class="achieveCard ${a.unlocked ? 'unlocked' : 'locked'}">
+                <span class="achieveIcon">${a.icon}</span>
+                <div><b>${esc(a.title)}</b><small>${esc(a.desc)} · ${esc(a.progress)}</small></div>
+              </div>`
+            )
+            .join('')
+        }
       })
       .catch(() => {})
   }

@@ -1,6 +1,8 @@
 import { model, reconstructed } from '../models'
 import { cachedMesh, ensureMediaUrl, getCachedUrl } from './db'
+import { attachGyroTilt, isGyroSupported, requestGyroPermission } from './gyro'
 import { cancelLocal3dJob, describeStage, generateMeshForItem } from './local3d'
+import { exportOrSharePoster } from './poster'
 import {
   COLORS,
   FINISH_KEYS,
@@ -180,6 +182,12 @@ export function openCardViewer(a, ctx) {
     <div class="hint">${a.hasPhoto ? '照片卡 · 点击照片翻面' : '拖动旋转模型 · 滚轮缩放 · 轻点翻面'}</div>
     <div class="viewerButtons">
       <button id="flip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 13a9 9 0 0 1 16-7l2 3m0-6v6h-6M21 11a9 9 0 0 1-16 7l-2-3m0 6v-6h6"/></svg><span>翻面查看详情</span></button>
+      <button type="button" id="sharePoster" class="viewerPill" title="生成并分享高清收藏卡海报">分享海报</button>
+      ${
+        isGyroSupported()
+          ? '<button type="button" id="gyroToggle" class="viewerPill" aria-pressed="false" title="用手机倾斜感应驱动镭射反光">🧭 陀螺仪</button>'
+          : ''
+      }
       <div id="viewTools" hidden>
         <button type="button" id="zoomOut" aria-label="缩小" title="缩小">－</button>
         <button type="button" id="zoomIn" aria-label="放大" title="放大">＋</button>
@@ -201,6 +209,56 @@ export function openCardViewer(a, ctx) {
   const viewTools = modal.querySelector('#viewTools')
 
   bindShine(tilt, motion, true)
+
+  let detachGyro = null
+  const prevOnClose = modal.onclose
+  modal.onclose = () => {
+    detachGyro?.()
+    detachGyro = null
+    prevOnClose?.()
+  }
+
+  const gyroBtn = modal.querySelector('#gyroToggle')
+  if (gyroBtn) {
+    gyroBtn.onclick = async () => {
+      if (detachGyro) {
+        detachGyro()
+        detachGyro = null
+        gyroBtn.setAttribute('aria-pressed', 'false')
+        gyroBtn.textContent = '🧭 陀螺仪'
+        return
+      }
+      const perm = await requestGyroPermission()
+      if (perm !== 'granted') {
+        toast('未获得设备陀螺仪权限')
+        return
+      }
+      detachGyro = attachGyroTilt(tilt, motion)
+      gyroBtn.setAttribute('aria-pressed', 'true')
+      gyroBtn.textContent = '🧭 感应中'
+      toast('倾斜手机即可体验镭射光效')
+    }
+  }
+
+  const shareBtn = modal.querySelector('#sharePoster')
+  shareBtn.onclick = async () => {
+    shareBtn.disabled = true
+    shareBtn.textContent = '生成中…'
+    try {
+      const liveCanvas = modal.querySelector('.front .art canvas')
+      const artSource = liveCanvas || itemImageSrc(a, true)
+      const outcome = await exportOrSharePoster(a, {
+        artSource,
+        dueThreshold: state.dueThreshold || 30
+      })
+      toast(outcome === 'shared' ? '海报已调用系统分享' : '高清收藏卡海报已下载')
+    } catch (e) {
+      toast('海报生成失败：' + (e?.message || ''))
+    } finally {
+      shareBtn.disabled = false
+      shareBtn.textContent = '分享海报'
+    }
+  }
 
   if (a.hasExtra) {
     ensureMediaUrl('extra', a.id).then(url => {

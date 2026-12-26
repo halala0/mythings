@@ -241,6 +241,12 @@ export function normalizeState(raw) {
         repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none'
       }))
     : []
+  const theme = raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : 'auto'
+  const album = {
+    title: String(raw.album?.title || '我的收藏'),
+    subtitle: String(raw.album?.subtitle || '把日常物品变成可把玩的 3D 闪卡'),
+    cover: String(raw.album?.cover || 'aurora')
+  }
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
     version: 3,
@@ -249,6 +255,8 @@ export function normalizeState(raw) {
     categories,
     dueThreshold,
     notificationsEnabled: Boolean(raw.notificationsEnabled),
+    theme,
+    album,
     spaces,
     items,
     notes

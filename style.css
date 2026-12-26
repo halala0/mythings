@@ -1,11 +1,35 @@
+:root {
+  --bg: #f7f8fb;
+  --surface: #ffffff;
+  --surface-soft: #f4f5fa;
+  --border: #e6e7ef;
+  --text: #222232;
+  --muted: #717186;
+  --accent: #7052ea;
+  --accent-soft: #efebff;
+  --accent-ink: #6849da;
+}
+
+:root[data-theme="dark"] {
+  --bg: #11111a;
+  --surface: #1b1b29;
+  --surface-soft: #252538;
+  --border: #2e2e45;
+  --text: #ececf5;
+  --muted: #9e9fb8;
+  --accent: #8568ff;
+  --accent-soft: #2c254d;
+  --accent-ink: #cabaff;
+}
+
 * {
   box-sizing: border-box;
 }
 
 body {
   margin: 0;
-  background: #f7f8fb;
-  color: #222232;
+  background: var(--bg);
+  color: var(--text);
   font: 15px system-ui, "Microsoft YaHei", sans-serif;
 }
 
@@ -61,8 +85,8 @@ svg {
 }
 
 header {
-  background: white;
-  border-bottom: 1px solid #e6e7ef;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
 }
 
 .wrap {
@@ -115,17 +139,22 @@ nav button,
 
 nav button,
 .filters button {
-  color: #676979;
+  color: var(--muted);
 }
 
 nav button.on,
 .soft {
-  color: #6849da;
-  background: #efebff;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .soft.on {
   background: #272739;
+  color: white;
+}
+
+:root[data-theme="dark"] .soft.on {
+  background: var(--accent);
   color: white;
 }
 
@@ -139,8 +168,8 @@ nav button.on,
   width: 40px;
   height: 40px;
   border-radius: 12px;
-  color: #5b5d72;
-  background: #f2f3fa;
+  color: var(--text);
+  background: var(--surface-soft);
 }
 
 .primary,
@@ -195,12 +224,13 @@ input,
 select,
 textarea,
 .search {
-  background: white;
-  border: 1px solid #dedfe9;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 11px;
   width: 100%;
   min-width: 0;
+  color: var(--text);
 }
 
 textarea {
@@ -213,13 +243,14 @@ textarea {
   align-items: center;
   padding: 0 14px;
   width: 325px;
-  color: #818391;
+  color: var(--muted);
 }
 
 .search input {
   border: none;
   outline: 0;
-  color: #222232;
+  background: transparent;
+  color: var(--text);
 }
 
 .search:focus-within {
@@ -234,8 +265,8 @@ textarea {
 
 .filters button {
   font-size: 14px;
-  background: white;
-  border: 1px solid #e5e6eb;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 50px;
   padding: 9px 17px;
 }
@@ -244,6 +275,10 @@ textarea {
   background: #272739;
   color: white;
   border-color: transparent;
+}
+
+:root[data-theme="dark"] .filters button.on {
+  background: var(--accent);
 }
 
 .subbar {
@@ -557,13 +592,16 @@ textarea {
   text-shadow: -9px -18px 0 #ffffffa1;
 }
 
-.card .art img:not(.photo) {
-  transition: transform 0.28s;
+.card .art img:not(.photo),
+.card .art img.photo.cut {
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.28s;
 }
 
 @media (hover: hover) {
-  .card:hover .art img:not(.photo) {
-    transform: translateY(-4px) scale(1.045);
+  .card:hover .art img:not(.photo),
+  .card:hover .art img.photo.cut {
+    transform: translateY(-8px) scale(1.07);
+    filter: drop-shadow(0 18px 14px #1c124a42);
   }
 }
 
@@ -651,7 +689,8 @@ dialog {
   padding: 24px;
   width: min(460px, 94%);
   max-height: 92dvh;
-  color: inherit;
+  background: var(--surface);
+  color: var(--text);
 }
 
 dialog::backdrop {
@@ -735,7 +774,8 @@ label select {
 
 .entry {
   padding: 18px;
-  background: white;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 16px;
   margin-bottom: 12px;
   display: flex;
@@ -1785,6 +1825,262 @@ form:has(#photoTools:not([hidden])) .icons {
   border-left: 4px solid #6b52ea;
 }
 
+.viewerPill {
+  background: #ffffff1f;
+  border: 1px solid #ffffff45;
+  color: white;
+  border-radius: 22px;
+  padding: 9px 14px;
+  font-size: 13px;
+}
+
+.viewerPill[aria-pressed="true"] {
+  background: #7052ea;
+  border-color: #b7a4ff;
+  color: white;
+}
+
+/* Album cover, deck view, timeline, achievements, dark mode polish */
+.albumBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px;
+  margin-bottom: 18px;
+  border-radius: 20px;
+  color: white;
+  box-shadow: 0 10px 26px #1e184824;
+}
+
+.albumTitle {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+}
+
+.albumSub {
+  font-size: 13px;
+  opacity: 0.88;
+  margin-top: 3px;
+}
+
+.albumPill {
+  padding: 8px 13px;
+  border-radius: 999px;
+  background: #ffffff29;
+  border: 1px solid #ffffff4d;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.albumPill:hover {
+  background: #ffffff40;
+  color: white;
+}
+
+.viewSwitch {
+  display: inline-flex;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 2px;
+}
+
+.viewSwitch button {
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.viewSwitch button.on {
+  background: var(--accent);
+  color: white;
+}
+
+.deckView {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 0 28px;
+}
+
+.deckStage {
+  position: relative;
+  width: min(330px, 84vw);
+  height: 440px;
+  touch-action: pan-y;
+}
+
+.deckSlot {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.32s;
+}
+
+.deckSlot.offset-0 {
+  z-index: 3;
+  transform: translateY(0) scale(1);
+}
+
+.deckSlot.offset-1 {
+  z-index: 2;
+  transform: translate(18px, 14px) rotate(3deg) scale(0.95);
+  opacity: 0.82;
+  pointer-events: none;
+}
+
+.deckSlot.offset-2 {
+  z-index: 1;
+  transform: translate(34px, 26px) rotate(6deg) scale(0.9);
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.deckControls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 26px;
+}
+
+.deckCounter {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.timelineList {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  border-left: 2px solid var(--border);
+  padding-left: 18px;
+  margin-left: 6px;
+}
+
+.timelineDate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  position: relative;
+}
+
+.timelineDate span {
+  position: absolute;
+  left: -27px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: white;
+  font-size: 10px;
+  display: grid;
+  place-items: center;
+}
+
+.timelineDate small {
+  color: var(--muted);
+}
+
+.achieveGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.achieveCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.achieveCard.locked {
+  opacity: 0.52;
+  filter: grayscale(0.7);
+}
+
+.achieveCard.unlocked {
+  border-color: #b9a5ff;
+}
+
+.achieveIcon {
+  font-size: 22px;
+  flex-shrink: 0;
+}
+
+.achieveCard b {
+  display: block;
+  font-size: 13px;
+}
+
+.achieveCard small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+:root[data-theme="dark"] .homeHero {
+  background: linear-gradient(135deg, #1d1c2e 0%, #241f40 55%, #192638 100%);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .statCard,
+:root[data-theme="dark"] .spaceTreePanel,
+:root[data-theme="dark"] .spaceHeader,
+:root[data-theme="dark"] .spacePhotoCard,
+:root[data-theme="dark"] .spaceChip,
+:root[data-theme="dark"] .batchBar,
+:root[data-theme="dark"] .locMenu,
+:root[data-theme="dark"] .tag {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .settingGroup,
+:root[data-theme="dark"] #dates,
+:root[data-theme="dark"] #moreFields,
+:root[data-theme="dark"] .icons button,
+:root[data-theme="dark"] .iconPicker span {
+  background: var(--surface-soft);
+}
+
+:root[data-theme="dark"] .statNum,
+:root[data-theme="dark"] .spaceCrumb .current {
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .spaceNode,
+:root[data-theme="dark"] .locMenu button {
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .spaceNode:hover,
+:root[data-theme="dark"] .locMenu button:hover {
+  background: var(--surface-soft);
+}
+
+:root[data-theme="dark"] .migrationBanner {
+  background: #241f42;
+  border-color: #3d3470;
+  color: #dcd4ff;
+}
+
+:root[data-theme="dark"] nav {
+  background: var(--surface);
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .grid {
@@ -1798,10 +2094,30 @@ form:has(#photoTools:not([hidden])) .icons {
 
 @media (max-width: 760px) {
   .bar {
-    height: 65px;
+    height: 62px;
+    gap: 6px;
   }
   strong {
-    font-size: 24px;
+    font-size: 21px;
+  }
+  strong i {
+    width: 23px;
+    height: 27px;
+  }
+  .headerActions {
+    gap: 6px;
+  }
+  .iconBtn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .primary {
+    padding: 8px 11px;
+    font-size: 13px;
+  }
+  .achieveGrid {
+    grid-template-columns: 1fr;
   }
   nav {
     position: fixed;

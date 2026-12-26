@@ -37,6 +37,7 @@ const {
   mergeBackupRecords,
   buildIcsCalendar
 } = loadEsm('src/backup.js')
+const { computeAchievements, getAlbumTheme } = loadEsm('src/achievements.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -234,4 +235,18 @@ test('backup merge remapping and ICS calendar export', () => {
   assert.match(ics, /SUMMARY:\[到期\] Kindle/)
   assert.match(ics, /SUMMARY:\[备忘\] 充电/)
   assert.match(ics, /DTSTART;VALUE=DATE:20270315/)
+})
+
+test('achievements unlock accurately based on user state and stats', () => {
+  const s = seedState()
+  s.items[0].opened = true
+  s.items[0].openedAt = '2026-12-01'
+  s.items[0].paoMonths = 12
+  s.notes.push({ id: 1, text: '测试', done: false })
+  const res = computeAchievements(s, { meshCount: 1 })
+  assert.equal(res.list.find(a => a.id === 'first-card').unlocked, true)
+  assert.equal(res.list.find(a => a.id === 'pao-keeper').unlocked, true)
+  assert.equal(res.list.find(a => a.id === 'mesh-creator').unlocked, true)
+  assert.equal(res.list.find(a => a.id === 'collector-10').unlocked, false)
+  assert.equal(getAlbumTheme('obsidian').label, '黑金典藏')
 })
