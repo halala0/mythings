@@ -1,4 +1,7 @@
 node_modules/
+dist-web/
+android/
+ios/
 render.js
 check.png
 front.png

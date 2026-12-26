@@ -11,10 +11,17 @@ import { DEFAULT_AI_CONFIG } from './cloudai'
 import { clearAllMeshes, getRollbackInfo, getStorageStats, restoreFromRollback } from './db'
 import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
 import {
+  buildNotificationSchedule,
+  canInstallPwa,
+  getRuntimePlatform,
+  promptInstallPwa
+} from './native'
+import {
   getNotificationPermission,
   isNotificationSupported,
   requestNotificationPermission,
-  sendTestNotification
+  sendTestNotification,
+  syncAllNotifications
 } from './notify'
 import { DEFAULT_CATS, date, esc, formatBytes } from './utils'
 
@@ -170,6 +177,18 @@ export function openSettingsModal(ctx) {
             ? '<div class="row wrapRow"><button type="button" class="soft slim" id="testNotify">发送测试通知</button></div>'
             : ''
         }
+        <details id="schedulePreview" style="margin-top:8px">
+          <summary style="cursor:pointer;font-size:13px;color:var(--muted)">查看即将触发的提醒计划队列</summary>
+          <div id="scheduleList" class="scanHelp" style="margin-top:6px"></div>
+        </details>
+      </section>
+
+      <section class="settingGroup">
+        <h3>📱 移动端安装与独立 App（PWA / Capacitor）</h3>
+        <p class="scanHelp">当前运行环境：<b>${esc(getRuntimePlatform().toUpperCase())}</b>。在手机浏览器中可将 mythings 安装到主屏幕离线使用；原生 Android/iOS 安装包支持离线系统级本地通知（详见 MOBILE.md）。</p>
+        <div class="row wrapRow">
+          <button type="button" class="primary slim" id="installPwaBtn" ${canInstallPwa() ? '' : 'hidden'}>📲 安装到主屏幕 / 桌面</button>
+        </div>
       </section>
 
       <section class="settingGroup">
@@ -291,9 +310,34 @@ export function openSettingsModal(ctx) {
       }
       await onMutate(
         latest => ({ ...latest, notificationsEnabled: want }),
-        want ? '已开启桌面提醒通知' : '已关闭桌面提醒通知',
+        want ? '已开启提醒通知并更新计划队列' : '已关闭提醒通知',
         { keepModal: true }
       )
+      syncAllNotifications(getState())
+    }
+  }
+  const scheduleList = modal.querySelector('#scheduleList')
+  if (scheduleList) {
+    const queue = buildNotificationSchedule(getState()).slice(0, 8)
+    scheduleList.innerHTML = queue.length
+      ? queue
+          .map(
+            ev =>
+              `<div class="field" style="padding:6px 0"><span>${esc(ev.title)}</span><b>${esc(
+                ev.at.replace('T', ' ')
+              )}</b></div>`
+          )
+          .join('')
+      : '暂无待触发的提醒计划。'
+  }
+  const installBtn = modal.querySelector('#installPwaBtn')
+  if (installBtn) {
+    installBtn.onclick = async () => {
+      const outcome = await promptInstallPwa()
+      if (outcome === 'accepted') {
+        installBtn.hidden = true
+        toast('已添加到主屏幕')
+      }
     }
   }
   const testNotifyBtn = modal.querySelector('#testNotify')

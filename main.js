@@ -20,7 +20,8 @@ import {
   subscribeSync
 } from './src/db'
 import { openSettingsModal } from './src/settings'
-import { checkAndDispatchNotifications } from './src/notify'
+import { hapticTap, registerPwaServiceWorker } from './src/native'
+import { checkAndDispatchNotifications, syncAllNotifications } from './src/notify'
 import { openSpaceFormModal, renderSpacesPage, setActiveSpace } from './src/spaces'
 import {
   DEFAULT_CATS,
@@ -151,6 +152,7 @@ async function commitMutate(mutator, message = '', options = {}) {
     render()
     if (added) playArriveAnimation()
     if (message) toast(message, undoAction)
+    syncAllNotifications(state)
     return state
   } catch (err) {
     toast('保存失败，请检查浏览器存储空间：' + (err?.message || ''))
@@ -1949,6 +1951,7 @@ document.addEventListener('click', e => {
       openDetail(findItem(d.show))
     }
   } else if (d.fav !== undefined) {
+    hapticTap('light')
     const id = Number(d.fav)
     commitMutate(
       latest => ({
@@ -2071,8 +2074,14 @@ setInterval(() => {
 loadAndMigrateState()
   .then(loaded => {
     state = loaded
+    const params = new URLSearchParams(location.search)
+    const pParam = params.get('page')
+    if (pParam === 'spaces' || pParam === 'home') page = pParam
+    else if (pParam === '0' || pParam === '1' || pParam === '2') page = Number(pParam)
     render()
-    checkAndDispatchNotifications(state)
+    if (params.get('action') === 'add') openEditModal()
+    registerPwaServiceWorker()
+    syncAllNotifications(state)
   })
   .catch(() => {
     main.textContent = '请允许浏览器使用本地存储后重试'

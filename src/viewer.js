@@ -2,6 +2,7 @@ import { model, reconstructed } from '../models'
 import { cachedMesh, ensureMediaUrl, getCachedUrl } from './db'
 import { attachGyroTilt, isGyroSupported, requestGyroPermission } from './gyro'
 import { cancelLocal3dJob, describeStage, generateMeshForItem } from './local3d'
+import { hapticTap } from './native'
 import { exportOrSharePoster } from './poster'
 import {
   COLORS,
@@ -275,6 +276,7 @@ export function openCardViewer(a, ctx) {
 
   let dragged = false
   function flip() {
+    hapticTap('light')
     const reversed = tilt.classList.toggle('reversed')
     front.inert = reversed
     back.inert = !reversed

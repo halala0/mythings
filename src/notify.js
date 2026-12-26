@@ -1,20 +1,40 @@
+import {
+  getRuntimePlatform,
+  isNativeCapacitor,
+  syncNativeLocalNotifications
+} from './native'
 import { date, days, due, getEffectiveExpiry } from './utils'
 
 const SENT_KEY = 'mythings-notified-v1'
 
 export function isNotificationSupported() {
+  if (isNativeCapacitor()) return Boolean(window.Capacitor?.Plugins?.LocalNotifications)
   return typeof Notification !== 'undefined' && location.protocol !== 'file:'
 }
 
 export function getNotificationPermission() {
+  if (isNativeCapacitor()) return 'native'
   if (!isNotificationSupported()) return 'unsupported'
   return Notification.permission
 }
 
 export async function requestNotificationPermission() {
+  if (isNativeCapacitor()) {
+    const plugin = window.Capacitor?.Plugins?.LocalNotifications
+    const perm = await plugin?.requestPermissions?.()
+    return perm?.display === 'granted' ? 'granted' : 'denied'
+  }
   if (!isNotificationSupported()) return 'unsupported'
   if (Notification.permission === 'granted') return 'granted'
   return Notification.requestPermission()
+}
+
+export async function syncAllNotifications(state) {
+  if (isNativeCapacitor()) {
+    return syncNativeLocalNotifications(state)
+  }
+  const sent = checkAndDispatchNotifications(state)
+  return { mode: getRuntimePlatform(), dispatched: sent }
 }
 
 function getSentSet() {

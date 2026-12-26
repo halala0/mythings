@@ -15,14 +15,14 @@ from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent.resolve()
-HOST = '127.0.0.1'
+HOST = os.environ.get('MYTHINGS_BIND', '127.0.0.1')
 PORT = int(os.environ.get('MYTHINGS_PORT', '47831'))
 TOKEN = secrets.token_hex(32)
 MAX_LOG_BYTES = 2 * 1024 * 1024
 
 ALLOWED_ORIGINS = {
     'null',
-    f'http://{HOST}:{PORT}',
+    f'http://127.0.0.1:{PORT}',
     f'http://localhost:{PORT}',
 }
 
@@ -114,15 +114,20 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if origin in ALLOWED_ORIGINS:
             return origin
+        host = self.headers.get('Host', '')
+        if HOST == '0.0.0.0' and host and origin == f'http://{host}':
+            return origin
         return None
 
     def _host_allowed(self):
         host = self.headers.get('Host', '')
-        return host in (f'{HOST}:{PORT}', f'localhost:{PORT}')
+        if HOST == '0.0.0.0' and host.endswith(f':{PORT}'):
+            return True
+        return host in (f'127.0.0.1:{PORT}', f'localhost:{PORT}')
 
     def _api_origin_allowed(self):
         origin = self.headers.get('Origin')
-        return self._host_allowed() and (origin is None or origin in ALLOWED_ORIGINS)
+        return self._host_allowed() and (origin is None or self._cors_origin() is not None)
 
     def _has_valid_token(self):
         return secrets.compare_digest(self.headers.get('X-Mythings', ''), TOKEN)
@@ -184,6 +189,10 @@ class Handler(BaseHTTPRequestHandler):
             ctype = 'text/css; charset=utf-8'
         elif target.suffix == '.html':
             ctype = 'text/html; charset=utf-8'
+        elif target.suffix == '.webmanifest':
+            ctype = 'application/manifest+json; charset=utf-8'
+        elif target.suffix == '.svg':
+            ctype = 'image/svg+xml'
         elif not ctype:
             ctype = 'application/octet-stream'
 

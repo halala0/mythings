@@ -40,6 +40,7 @@ const {
 const { computeAchievements, getAlbumTheme } = loadEsm('src/achievements.js')
 const { answerInventoryQuery, isNaturalLanguageQuery } = loadEsm('src/nlsearch.js')
 const { extractJsonObject, normalizeCloudResult, sanitizeAiConfigForBackup } = loadEsm('src/cloudai.js')
+const { buildNotificationSchedule } = loadEsm('src/native.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -338,4 +339,39 @@ test('cloud AI JSON extraction, normalization, and API key stripping for backups
   const safe = sanitizeAiConfigForBackup({ mode: 'cloud', endpoint: 'https://example.com', model: 'm', apiKey: 'sk-secret' })
   assert.equal(safe.apiKey, '')
   assert.equal(safe.mode, 'cloud')
+})
+
+test('notification schedule builds upcoming expiry, PAO, lent return and repeating note alerts', () => {
+  const s = seedState()
+  s.items.push(
+    {
+      id: 20,
+      name: '感冒药',
+      loc: '客厅 · 药箱',
+      cat: '药品',
+      status: 'normal',
+      end: '2027-01-02'
+    },
+    {
+      id: 21,
+      name: '借出的三脚架',
+      loc: '书房',
+      cat: '数码',
+      status: 'lent',
+      lentTo: '阿华',
+      returnBy: '2026-12-27'
+    }
+  )
+  s.notes.push({
+    id: 500,
+    text: '每月更换滤芯',
+    when: '2027-01-01T10:00',
+    repeat: 'monthly',
+    link: 0,
+    done: false
+  })
+  const schedule = buildNotificationSchedule(s, '2026-12-26')
+  assert.ok(schedule.some(e => e.kind === 'expiry' && e.body.includes('感冒药') && e.title.includes('💊')))
+  assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('阿华')))
+  assert.ok(schedule.some(e => e.kind === 'note' && e.repeat === 'monthly'))
 })
