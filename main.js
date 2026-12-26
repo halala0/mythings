@@ -1,6 +1,9 @@
 import { readLabel } from './label'
 import { recognize } from './recognition'
 import { computeAchievements, getAlbumTheme } from './src/achievements'
+import { recognizeWithCloudAI } from './src/cloudai'
+import { QUICK_NL_PROMPTS, answerInventoryQuery, isNaturalLanguageQuery } from './src/nlsearch'
+import { isVoiceSupported, startVoiceSearch } from './src/voice'
 import {
   buildBackupPayload,
   buildIcsCalendar,
@@ -78,6 +81,7 @@ let migrationBannerDismissed = false
 const selectedIds = new Set()
 let toastTimer = null
 let pendingUndo = null
+let stopVoice = null
 
 function toast(message, undoAction = null) {
   clearTimeout(toastTimer)
@@ -272,6 +276,33 @@ function renderMigrationBanner() {
   return ''
 }
 
+function bindVoiceButton(btn, onTranscript) {
+  if (!btn) return
+  btn.onclick = () => {
+    if (stopVoice) {
+      stopVoice()
+      stopVoice = null
+      btn.classList.remove('listening')
+      return
+    }
+    if (!isVoiceSupported()) {
+      toast('当前浏览器暂不支持语音搜索，建议使用 Edge / Chrome')
+      return
+    }
+    btn.classList.add('listening')
+    toast('正在聆听，请说出你想找的物品或问题…')
+    stopVoice = startVoiceSearch({
+      onInterim: text => onTranscript(text, false),
+      onResult: text => onTranscript(text, true),
+      onError: msg => toast(msg),
+      onEnd: () => {
+        stopVoice = null
+        btn.classList.remove('listening')
+      }
+    })
+  }
+}
+
 function renderHomeDashboard(soon) {
   const todoNotes = state.notes
     .filter(n => !n.done)
@@ -280,20 +311,51 @@ function renderHomeDashboard(soon) {
     i => i.status === 'lent' || i.status === 'lost'
   )
   const attentionCount = soon.length + todoNotes.length + specialItems.length
-  const q = query.trim().toLowerCase()
+  const q = query.trim()
+  const qLower = q.toLowerCase()
 
   const searchResultsHtml = q
     ? (() => {
-        const matched = state.items.filter(i => itemMatchesSearch(i, q))
+        const nlMode = isNaturalLanguageQuery(q)
+        const nl = nlMode ? answerInventoryQuery(q, state) : null
+        const matched = nl ? nl.items : state.items.filter(i => itemMatchesSearch(i, qLower))
+        const matchedNotes = nl ? nl.notes : []
         return `<div class="homeBlock">
-          <div class="row between">
-            <h3>🔍 搜索结果（${matched.length}）</h3>
-            <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
-          </div>
+          ${
+            nl
+              ? `<div class="nlAnswerCard">
+                  <div class="nlHead"><span>✨ 智能查物回答</span><button type="button" class="soft slim" id="clearHomeQuery">清除</button></div>
+                  <p class="nlText">${esc(nl.answer)}</p>
+                </div>`
+              : `<div class="row between">
+                  <h3>🔍 搜索结果（${matched.length}）</h3>
+                  <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
+                </div>`
+          }
           ${
             matched.length
               ? `<div class="grid">${matched.map(cardHtml).join('')}</div>`
-              : '<p class="hint">没有找到匹配的物品，试试换个关键词。</p>'
+              : matchedNotes.length
+              ? ''
+              : !nl
+              ? '<p class="hint">没有找到匹配的物品，试试换个关键词。</p>'
+              : ''
+          }
+          ${
+            matchedNotes.length
+              ? `<div style="margin-top:12px">${matchedNotes
+                  .map(
+                    n => `<div class="entry compact">
+                      <button data-note="${n.id}">
+                        <span class="${n.done ? 'done' : ''}">○ ${esc(n.text)}<small>${
+                      n.when ? esc(n.when.replace('T', ' ')) : '无计划时间'
+                    }</small></span>
+                      </button>
+                      <button class="soft slim" data-toggle="${n.id}">${n.done ? '撤销' : '完成'}</button>
+                    </div>`
+                  )
+                  .join('')}</div>`
+              : ''
           }
         </div>`
       })()
@@ -304,15 +366,30 @@ function renderHomeDashboard(soon) {
 
   $('section').innerHTML = `
     <div class="homeHero">
-      <div>
-        <h2>${timeGreeting()} 👋</h2>
-        <p class="heroSub">${
-          attentionCount
-            ? `今天有 <b>${attentionCount}</b> 件事情需要关注`
-            : '一切井井有条，今天没有紧急提醒'
-        }</p>
+      <div class="homeHeroTop">
+        <div>
+          <h2>${timeGreeting()} 👋</h2>
+          <p class="heroSub">${
+            attentionCount
+              ? `今天有 <b>${attentionCount}</b> 件事情需要关注`
+              : '一切井井有条，今天没有紧急提醒'
+          }</p>
+        </div>
+        <div class="search homeSearch">
+          ${icon(4)}
+          <input type="search" id="homeSearchInput" placeholder="搜物品，或直接问：耳机在哪？哪些化妆品下个月过期？" value="${esc(query)}">
+          <button type="button" class="voiceBtn" id="homeVoiceBtn" aria-label="语音搜索" title="语音搜索">🎙️</button>
+        </div>
       </div>
-      <div class="search homeSearch">${icon(4)}<input type="search" id="homeSearchInput" placeholder="你在找什么东西？输入名称、位置或备注" value="${esc(query)}"></div>
+      ${
+        !q
+          ? `<div class="nlPrompts">
+              ${QUICK_NL_PROMPTS.map(
+                prompt => `<button type="button" class="promptChip" data-nl-prompt="${esc(prompt)}">${esc(prompt)}</button>`
+              ).join('')}
+            </div>`
+          : ''
+      }
     </div>
 
     ${searchResultsHtml}
@@ -450,6 +527,26 @@ function renderHomeDashboard(soon) {
       restored.setSelectionRange(query.length, query.length)
     }
   }
+
+  bindVoiceButton($('#homeVoiceBtn'), text => {
+    query = text
+    renderHomeDashboard(soon)
+  })
+
+  const clearHomeQuery = $('#clearHomeQuery')
+  if (clearHomeQuery) {
+    clearHomeQuery.onclick = () => {
+      query = ''
+      renderHomeDashboard(soon)
+    }
+  }
+
+  document.querySelectorAll('[data-nl-prompt]').forEach(btn => {
+    btn.onclick = () => {
+      query = btn.dataset.nlPrompt
+      renderHomeDashboard(soon)
+    }
+  })
 
   const goGallery = $('#goGallerySearch')
   if (goGallery) {
@@ -921,7 +1018,7 @@ function render() {
             ${headerTitle}
             ${
               page === 0
-                ? `<div class="search">${icon(4)}<input type="search" placeholder="搜索物品、位置、分类或备注" value="${esc(query)}"></div>`
+                ? `<div class="search">${icon(4)}<input type="search" placeholder="搜索物品、位置、分类或备注" value="${esc(query)}"><button type="button" class="voiceBtn" id="galleryVoiceBtn" aria-label="语音搜索" title="语音搜索">🎙️</button></div>`
                 : ''
             }
           </div>`
@@ -967,6 +1064,12 @@ function render() {
       query = e.target.value
       renderGrid()
     }
+    bindVoiceButton($('#galleryVoiceBtn'), text => {
+      query = text
+      const input = $('.search input')
+      if (input) input.value = text
+      renderGrid()
+    })
     renderGrid()
   } else if (page === 'spaces') {
     renderSpacesPage($('section'), {
@@ -1356,7 +1459,11 @@ async function openEditModal(a = {}) {
     isRecognizing = true
     job = new AbortController()
     const signal = job.signal
-    status.textContent = '正在本机识别物品、位置和标签…（可先直接保存）'
+    const useCloud = state.aiConfig?.mode === 'cloud' && Boolean(state.aiConfig?.apiKey)
+    status.textContent = useCloud
+      ? '正在本地抠图并调用云端增强识别…（可先直接保存）'
+      : '正在本机识别物品、位置和标签…（可先直接保存）'
+
     const ocr = readLabel(image, signal)
     const vision = recognize(
       image,
@@ -1377,22 +1484,41 @@ async function openEditModal(a = {}) {
       },
       signal
     )
+    const cloudTask = useCloud
+      ? recognizeWithCloudAI(image, state.aiConfig, categories, signal)
+      : Promise.resolve(null)
 
-    const [v, t] = await Promise.allSettled([vision, ocr])
+    const [v, t, cl] = await Promise.allSettled([vision, ocr, cloudTask])
     if (current !== revision || signal.aborted) return
     isRecognizing = false
 
     const found = v.status === 'fulfilled' ? v.value?.items || [] : []
     const best = found[0]
     const label = t.status === 'fulfilled' ? t.value || {} : {}
+    const cloud = cl.status === 'fulfilled' && cl.value ? cl.value : {}
+
     clearAuto()
-    fill('item', label.item || best?.name)
-    fill('cat', label.cat || best?.category)
-    fill('loc', label.loc || (v.status === 'fulfilled' ? v.value?.location : ''))
-    fill('buy', label.buy)
-    fill('end', label.end)
+    fill('item', cloud.item || label.item || best?.name)
+    fill('cat', cloud.cat || label.cat || best?.category)
+    fill('loc', cloud.loc || label.loc || (v.status === 'fulfilled' ? v.value?.location : ''))
+    fill('buy', cloud.buy || label.buy)
+    fill('end', cloud.end || label.end)
+    if (cloud.paoMonths && !f.paoMonths.value) {
+      f.paoMonths.value = String(cloud.paoMonths)
+      dates.open = true
+      $('#paoFields').hidden = false
+      refreshDates()
+    }
+    if (cloud.memo && !f.memo.value) {
+      f.memo.value = cloud.memo
+    }
 
     const info = []
+    if (useCloud && cl.status === 'fulfilled' && Object.keys(cloud).length) {
+      info.push('云端增强识别完成')
+    } else if (useCloud && cl.status === 'rejected') {
+      info.push('云端暂不可用，已回退本地识别')
+    }
     if (assigned.size) info.push(`已自动填写 ${assigned.size} 项，请核对`)
     if (!f.item.value) info.push('请手动填写名称')
     if (!f.loc.value) info.push('请手动填写存放位置')

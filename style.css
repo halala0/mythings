@@ -1433,15 +1433,88 @@ form:has(#photoTools:not([hidden])) .icons {
 
 .homeHero {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  gap: 14px;
   padding: 22px 24px;
   margin-bottom: 20px;
   border-radius: 22px;
   background: linear-gradient(135deg, #ffffff 0%, #f3efff 55%, #eef7ff 100%);
   border: 1px solid #e6e4f5;
+}
+
+.homeHeroTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.nlPrompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.promptChip {
+  padding: 6px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.promptChip:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.voiceBtn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  font-size: 15px;
+}
+
+.voiceBtn.listening {
+  background: #ffe3ea;
+  animation: pulseMic 1s infinite alternate;
+}
+
+@keyframes pulseMic {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.16);
+  }
+}
+
+.nlAnswerCard {
+  background: var(--surface);
+  border: 1.5px solid #b9a5ff;
+  border-radius: 18px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  box-shadow: 0 8px 20px #6849da14;
+}
+
+.nlHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  margin-bottom: 8px;
+}
+
+.nlText {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
 }
 
 .homeHero h2 {

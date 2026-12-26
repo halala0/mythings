@@ -295,8 +295,23 @@ const fs = require('fs')
     assert.match(posterDl.suggestedFilename(), /-poster\.png$/)
     await p.click('#close')
 
+    // 11. Test v1.6 Natural Language Inventory Search + Voice button + Cloud/Local AI config panel
+    await p.locator('nav [data-page="home"]').click()
+    await p.waitForSelector('#homeVoiceBtn')
+    await p.fill('#homeSearchInput', '借出去的东西有哪些？')
+    await p.waitForSelector('.nlAnswerCard')
+    assert.match(await p.locator('.nlText').innerText(), /小明/)
+    await p.click('#clearHomeQuery')
+
+    await p.locator('#settingsBtn').click()
+    await p.selectOption('#aiModeSelect', 'cloud')
+    await p.waitForSelector('#cloudAiFields:not([hidden])')
+    await p.selectOption('#aiModeSelect', 'local')
+    await p.click('#saveAiConfig')
+    await p.click('#close')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 + v1.3 + v1.4 + v1.5 features passed')
+    console.log('all v1.2 + v1.3 + v1.4 + v1.5 + v1.6 features passed')
   } finally {
     await b.close()
   }

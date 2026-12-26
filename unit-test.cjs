@@ -38,6 +38,8 @@ const {
   buildIcsCalendar
 } = loadEsm('src/backup.js')
 const { computeAchievements, getAlbumTheme } = loadEsm('src/achievements.js')
+const { answerInventoryQuery, isNaturalLanguageQuery } = loadEsm('src/nlsearch.js')
+const { extractJsonObject, normalizeCloudResult, sanitizeAiConfigForBackup } = loadEsm('src/cloudai.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -249,4 +251,91 @@ test('achievements unlock accurately based on user state and stats', () => {
   assert.equal(res.list.find(a => a.id === 'mesh-creator').unlocked, true)
   assert.equal(res.list.find(a => a.id === 'collector-10').unlocked, false)
   assert.equal(getAlbumTheme('obsidian').label, '黑金典藏')
+})
+
+test('natural language inventory query answers location, stock, expiry, lent, space and memo questions', () => {
+  const s = seedState()
+  s.items.push(
+    {
+      id: 10,
+      k: 0,
+      name: '蓝色充电宝',
+      loc: '书房 · 书桌',
+      spaceId: 'sp-study',
+      cat: '数码',
+      status: 'normal',
+      qty: 1,
+      price: '199',
+      memo: '20000mAh'
+    },
+    {
+      id: 11,
+      k: 1,
+      name: '保湿精华',
+      loc: '卧室 · 梳妆台',
+      spaceId: 'sp-vanity',
+      cat: '美妆',
+      status: 'normal',
+      end: '2028-10-01',
+      opened: true,
+      openedAt: '2026-07-15',
+      paoMonths: 6 // PAO expires 2027-01-15 -> next month from 2026-12-26!
+    },
+    {
+      id: 12,
+      k: 2,
+      name: '富士相机',
+      loc: '书房 · 展示柜',
+      spaceId: 'sp-showcase',
+      cat: '数码',
+      status: 'lent',
+      lentTo: '小明',
+      returnBy: '2027-01-10'
+    }
+  )
+  s.notes.push({ id: 99, text: '买五号电池', when: '2026-12-26T18:00', done: false, link: 0 })
+
+  assert.equal(isNaturalLanguageQuery('我的蓝色充电宝放在哪里？'), true)
+  assert.equal(isNaturalLanguageQuery('shelf'), false)
+
+  // Location lookup
+  const r1 = answerInventoryQuery('我的蓝色充电宝放在哪里？', s, '2026-12-26')
+  assert.equal(r1.items[0].id, 10)
+  assert.match(r1.answer, /书房 · 书桌/)
+
+  // Next month cosmetics expiry (triggered by PAO!)
+  const r2 = answerInventoryQuery('哪些化妆品下个月要过期？', s, '2026-12-26')
+  assert.ok(r2.items.some(i => i.id === 11))
+  assert.match(r2.answer, /保湿精华/)
+
+  // Lent status lookup
+  const r3 = answerInventoryQuery('上次借给朋友的相机还回来了吗？', s, '2026-12-26')
+  assert.equal(r3.items[0].id, 12)
+  assert.match(r3.answer, /小明/)
+
+  // Room/space contents
+  const r4 = answerInventoryQuery('卧室里有什么？', s, '2026-12-26')
+  assert.ok(r4.items.some(i => i.id === 11))
+
+  // Missing stock
+  const r5 = answerInventoryQuery('家里还有没有备用电池？', s, '2026-12-26')
+  assert.equal(r5.items.length, 0)
+
+  // Todo notes
+  const r6 = answerInventoryQuery('今天有什么待办？', s, '2026-12-26')
+  assert.equal(r6.notes.length, 1)
+  assert.match(r6.answer, /买五号电池/)
+})
+
+test('cloud AI JSON extraction, normalization, and API key stripping for backups', () => {
+  const parsed = extractJsonObject('```json\n{"item":"Sony WH-1000XM5","cat":"数码","end":"2028/05","paoMonths":12}\n```')
+  const norm = normalizeCloudResult(parsed, ['数码', '美妆', '其他'])
+  assert.equal(norm.item, 'Sony WH-1000XM5')
+  assert.equal(norm.cat, '数码')
+  assert.equal(norm.end, '2028-05-31')
+  assert.equal(norm.paoMonths, 12)
+
+  const safe = sanitizeAiConfigForBackup({ mode: 'cloud', endpoint: 'https://example.com', model: 'm', apiKey: 'sk-secret' })
+  assert.equal(safe.apiKey, '')
+  assert.equal(safe.mode, 'cloud')
 })

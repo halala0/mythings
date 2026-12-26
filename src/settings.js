@@ -7,12 +7,8 @@ import {
   parseAndPreviewBackup,
   triggerDownload
 } from './backup'
-import {
-  clearAllMeshes,
-  getRollbackInfo,
-  getStorageStats,
-  restoreFromRollback
-} from './db'
+import { DEFAULT_AI_CONFIG } from './cloudai'
+import { clearAllMeshes, getRollbackInfo, getStorageStats, restoreFromRollback } from './db'
 import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
 import {
   getNotificationPermission,
@@ -82,6 +78,7 @@ export function openSettingsModal(ctx) {
   const state = getState()
   const isFileOrigin = location.protocol === 'file:'
   const album = state.album || { title: '我的收藏', subtitle: '把日常物品变成可把玩的 3D 闪卡', cover: 'aurora' }
+  const ai = { ...DEFAULT_AI_CONFIG, ...(state.aiConfig || {}) }
 
   openModal(
     '数据与设置',
@@ -182,6 +179,31 @@ export function openSettingsModal(ctx) {
           <input id="newCatInput" maxlength="20" placeholder="输入新分类名称，例如 书籍、服饰">
           <button type="button" class="soft" id="addCatBtn" style="flex-shrink:0">添加</button>
         </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>🤖 智能识别模式（本地 / 云端）</h3>
+        <label>识别引擎
+          <select id="aiModeSelect">
+            <option value="local" ${ai.mode === 'local' ? 'selected' : ''}>本地离线识别（默认 · 零费用、照片不出本机）</option>
+            <option value="cloud" ${ai.mode === 'cloud' ? 'selected' : ''}>云端增强识别（支持品牌型号与复杂包装，失败自动回退本地）</option>
+          </select>
+        </label>
+        <div id="cloudAiFields" ${ai.mode === 'cloud' ? '' : 'hidden'}>
+          <label>OpenAI 兼容接口地址
+            <input id="aiEndpoint" type="url" placeholder="https://api.openai.com/v1/chat/completions" value="${esc(ai.endpoint)}">
+          </label>
+          <div class="row wrapRow">
+            <label>视觉模型名
+              <input id="aiModel" placeholder="gpt-4o-mini" value="${esc(ai.model)}">
+            </label>
+            <label>API Key（仅存本机浏览器，不随备份导出）
+              <input id="aiKey" type="password" placeholder="sk-..." value="${esc(ai.apiKey)}">
+            </label>
+          </div>
+          <p class="scanHelp">开启云端模式后，拍照识别时会将压缩副本发送至上述接口以识别品牌型号和开封周期；本地抠图仍在本机完成。</p>
+        </div>
+        <button type="button" class="soft slim" id="saveAiConfig">保存识别设置</button>
       </section>
 
       <section class="settingGroup">
@@ -362,6 +384,27 @@ export function openSettingsModal(ctx) {
     await onMutate(
       latest => ({ ...latest, theme, album: { title, subtitle, cover } }),
       '外观与收藏册封面已更新',
+      { keepModal: true }
+    )
+  }
+
+  const aiModeSel = modal.querySelector('#aiModeSelect')
+  const cloudFields = modal.querySelector('#cloudAiFields')
+  aiModeSel.onchange = () => {
+    cloudFields.hidden = aiModeSel.value !== 'cloud'
+  }
+  modal.querySelector('#saveAiConfig').onclick = async () => {
+    const mode = aiModeSel.value === 'cloud' ? 'cloud' : 'local'
+    const endpoint = modal.querySelector('#aiEndpoint').value.trim() || DEFAULT_AI_CONFIG.endpoint
+    const model = modal.querySelector('#aiModel').value.trim() || DEFAULT_AI_CONFIG.model
+    const apiKey = modal.querySelector('#aiKey').value.trim()
+    if (mode === 'cloud' && !apiKey) {
+      toast('云端模式需要填写 API Key')
+      return
+    }
+    await onMutate(
+      latest => ({ ...latest, aiConfig: { mode, endpoint, model, apiKey } }),
+      mode === 'cloud' ? '已切换至云端增强识别模式' : '已切换至本地离线识别模式',
       { keepModal: true }
     )
   }

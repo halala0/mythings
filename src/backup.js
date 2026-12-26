@@ -1,3 +1,4 @@
+import { sanitizeAiConfigForBackup } from './cloudai'
 import {
   broadcastSync,
   getMediaKey,
@@ -100,6 +101,11 @@ export async function buildBackupPayload(state, { includeMeshes = false } = {}) 
     }
   }
 
+  const safeState = {
+    ...state,
+    aiConfig: sanitizeAiConfigForBackup(state.aiConfig)
+  }
+
   return {
     format: 'mythings-backup',
     version: 3,
@@ -111,7 +117,7 @@ export async function buildBackupPayload(state, { includeMeshes = false } = {}) 
       mediaCount,
       meshCount
     },
-    state,
+    state: safeState,
     media,
     spaceMedia
   }

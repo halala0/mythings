@@ -1,6 +1,6 @@
 {
   "name": "mythings",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Local-first 3D collectible inventory cards with offline AI recognition, OCR, and TripoSR 3D reconstruction.",
   "main": "main.js",
   "engines": {

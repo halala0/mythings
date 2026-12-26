@@ -247,6 +247,12 @@ export function normalizeState(raw) {
     subtitle: String(raw.album?.subtitle || '把日常物品变成可把玩的 3D 闪卡'),
     cover: String(raw.album?.cover || 'aurora')
   }
+  const aiConfig = {
+    mode: raw.aiConfig?.mode === 'cloud' ? 'cloud' : 'local',
+    endpoint: String(raw.aiConfig?.endpoint || 'https://api.openai.com/v1/chat/completions'),
+    model: String(raw.aiConfig?.model || 'gpt-4o-mini'),
+    apiKey: String(raw.aiConfig?.apiKey || '')
+  }
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
     version: 3,
@@ -257,6 +263,7 @@ export function normalizeState(raw) {
     notificationsEnabled: Boolean(raw.notificationsEnabled),
     theme,
     album,
+    aiConfig,
     spaces,
     items,
     notes
