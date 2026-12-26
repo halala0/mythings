@@ -1,5 +1,5 @@
 import { computeRestockList } from '../components/restock'
-import { buildNotificationSchedule } from '../native'
+import { previewNotifications } from '../native'
 import { sendTestNotification, syncAllNotifications } from '../notify'
 import { days, due, esc } from '../utils'
 import { itemImageSrc } from '../viewer'
@@ -56,13 +56,13 @@ export function renderRemindersPage(container, soon, ctx) {
       </div>`
     : ''
 
-  const queue = buildNotificationSchedule(state)
+  const queue = previewNotifications(state)
   const scheduled = queue.filter(e => e.scheduleState === 'scheduled')
   const deferred = queue.filter(e => e.scheduleState === 'deferred')
   const reminderCenterHtml = `
     <details class="reminderCenter">
       <summary>
-        <span>🔔 提醒管理中心 · 已排程 <b>${scheduled.length}</b> 条${
+        <span>🔔 提醒管理中心 · 计划提醒 <b>${scheduled.length}</b> 条${
           deferred.length ? `（另有 ${deferred.length} 条顺延）` : ''
         }${restock.needCount ? ` · 🛒 需补货 ${restock.needCount} 件` : ''}</span>
       </summary>
@@ -80,7 +80,7 @@ export function renderRemindersPage(container, soon, ctx) {
                 .map(ev => {
                   const tag =
                     ev.scheduleState === 'scheduled'
-                      ? '✓ 已排程'
+                      ? '计划提醒'
                       : ev.scheduleState === 'deferred'
                       ? '⏳ 顺延'
                       : '已过点'
@@ -107,13 +107,17 @@ export function renderRemindersPage(container, soon, ctx) {
   if (resyncBtn) {
     resyncBtn.onclick = async () => {
       const r = await syncAllNotifications(state)
-      toast(`提醒队列已刷新（已排程 ${r?.scheduled ?? scheduled.length} 条）`)
+      toast(!state.notificationsEnabled ? '通知未开启，请先在设置中开启'
+        : r.denied ? '系统未授予通知权限'
+        : r.error ? '系统提醒排程失败，请重试'
+        : r.mode === 'native' ? `已向系统提交 ${r.scheduled} 条提醒`
+        : `页面已发送 ${r.dispatched} 条提醒，请保持页面运行`)
     }
   }
   const testBtn = container.querySelector('#centerTestNotify')
   if (testBtn) {
-    testBtn.onclick = () => {
-      if (sendTestNotification()) toast('已发送测试通知')
+    testBtn.onclick = async () => {
+      if (await sendTestNotification()) toast('已发送测试通知')
       else toast('请在「数据与设置」中先开启通知权限（需 127.0.0.1 或原生 App）')
     }
   }

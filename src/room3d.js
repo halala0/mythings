@@ -2,7 +2,7 @@ import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { createPresetMesh } from '../models'
-import { getCachedUrl } from './db'
+import { ensureMediaUrl, getCachedUrl } from './db'
 import { COLORS, getEffectiveStatus, itemBelongsToSpace } from './utils'
 
 export const ROOM_STYLES = {
@@ -41,7 +41,7 @@ export const ROOM_STYLES = {
   }
 }
 
-const RUG_PALETTE = [0xd8ceff, 0xffd5e1, 0xc4ebff, 0xffe4bd, 0xc7efd9, 0xe8d5ff]
+const RUG_PALETTE = [0xdbe6f5, 0xe5e9f0, 0xcfe2f3, 0xdfe7ee, 0xd8e4ef, 0xe8edf3]
 
 /**
  * Pure deterministic layout planner for placing space showcase cabinets and items in 3D space.
@@ -135,10 +135,17 @@ function makeLabelTexture(text, subText, isDark) {
   return tex
 }
 
-function makeCardStandee(item, texturesToDispose) {
+function makeCardStandee(item, zone, texturesToDispose, interactiveMeshes, isDisposed) {
   const group = new T.Group()
   const [cHex] = (COLORS[item.k] || COLORS[0]).split(' ')
-  const rimColor = item.finish === 'gold' ? 0xe9b864 : parseInt(cHex, 16)
+  const rimColor =
+    item.finish === 'gold'
+      ? 0x262e3d
+      : item.finish === 'ice'
+      ? 0x95bde5
+      : item.finish === 'rose'
+      ? 0xc4cddb
+      : parseInt(cHex, 16)
 
   // Stand base
   const base = new T.Mesh(
@@ -156,14 +163,11 @@ function makeCardStandee(item, texturesToDispose) {
   card.position.y = 0.39
   group.add(card)
 
-  // Photo face texture
-  const imgUrl =
-    (item.useCut && item.hasCut ? getCachedUrl('cut', item.id) : '') ||
-    getCachedUrl('thumb', item.id) ||
-    getCachedUrl('photo', item.id)
-
-  if (imgUrl) {
-    const tex = new T.TextureLoader().load(imgUrl)
+  const mountPhoto = (imgUrl, registerHit = false) => {
+    if (!imgUrl || isDisposed()) return
+    const tex = new T.TextureLoader().load(imgUrl, loaded => {
+      if (isDisposed()) loaded.dispose()
+    })
     tex.colorSpace = T.SRGBColorSpace
     texturesToDispose.push(tex)
     const face = new T.Mesh(
@@ -171,7 +175,28 @@ function makeCardStandee(item, texturesToDispose) {
       new T.MeshBasicMaterial({ map: tex, transparent: true })
     )
     face.position.set(0, 0.39, 0.028)
+    face.castShadow = true
+    face.userData = { hitType: 'item', item, zone }
     group.add(face)
+    if (registerHit) interactiveMeshes.push(face)
+  }
+
+  // Photo face texture (sync cache first, async IDB hydrate fallback)
+  const cachedUrl =
+    (item.useCut && item.hasCut ? getCachedUrl('cut', item.id) : '') ||
+    getCachedUrl('thumb', item.id) ||
+    getCachedUrl('photo', item.id)
+
+  if (cachedUrl) {
+    mountPhoto(cachedUrl)
+  } else if (item.hasPhoto) {
+    const resolveUrl = async () =>
+      (item.useCut && item.hasCut ? await ensureMediaUrl('cut', item.id) : '') ||
+      (await ensureMediaUrl('thumb', item.id)) ||
+      (await ensureMediaUrl('photo', item.id))
+    resolveUrl()
+      .then(url => mountPhoto(url, true))
+      .catch(() => {})
   }
   return group
 }
@@ -265,6 +290,7 @@ export function mountRoom3D(container, state, callbacks = {}) {
   const texturesToDispose = [envTex]
   const interactiveMeshes = []
   const animatedItems = []
+  let disposed = false
 
   // Floor & walls
   const floor = new T.Mesh(
@@ -357,7 +383,7 @@ export function mountRoom3D(container, state, callbacks = {}) {
       const item = slot.item
       let exhibit
       if (item.hasPhoto) {
-        exhibit = makeCardStandee(item, texturesToDispose)
+        exhibit = makeCardStandee(item, zone, texturesToDispose, interactiveMeshes, () => disposed)
       } else {
         const mini = createPresetMesh(item.k ?? 0)
         mini.scale.multiplyScalar(0.185)
@@ -542,7 +568,6 @@ export function mountRoom3D(container, state, callbacks = {}) {
 
   const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
   let rafId = 0
-  let disposed = false
   const clock = new T.Clock()
 
   const tick = () => {

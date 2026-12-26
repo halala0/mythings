@@ -1,3 +1,4 @@
+import { symbol } from './components/symbols'
 import { model, reconstructed } from '../models'
 import { cachedMesh, ensureMediaUrl, getCachedUrl } from './db'
 import { attachGyroTilt, isGyroSupported, requestGyroPermission } from './gyro'
@@ -41,7 +42,7 @@ export function itemImageSrc(a, preferFull = false) {
   return `${a.k ?? 0}.png`
 }
 
-export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
+export function renderArt(a, { preferFull = false, eager = false, dueThreshold = 30 } = {}) {
   const cls = a.hasPhoto ? (a.useCut && a.hasCut ? 'photo cut' : 'photo') : ''
   const rawStatus = a.status || 'normal'
   const exp = getEffectiveExpiry(a, dueThreshold)
@@ -58,7 +59,7 @@ export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
       ? `开封·${due(exp.date)}`
       : due(exp.date)
     : ''
-  return `<div class="art"><img loading="lazy" decoding="async" alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
+  return `<div class="art"><img draggable="false" loading="${preferFull || eager ? 'eager' : 'lazy'}" decoding="async" alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
     showDue ? `<span class="badge">${dueText}</span>` : ''
   }</div>`
 }
@@ -70,18 +71,25 @@ export function bindShine(el, motion, allowTouch = false) {
     const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
     const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
     const tilt = allowTouch ? 9 : 14
+    const depth = allowTouch ? 13 : 10
+    const px = (x - 0.5) * depth
+    const py = (y - 0.5) * depth
     for (const [key, val] of Object.entries({
       x: x * 100 + '%',
       y: y * 100 + '%',
       rx: (0.5 - y) * tilt + 'deg',
       ry: (x - 0.5) * tilt + 'deg',
+      px: px.toFixed(2) + 'px',
+      py: py.toFixed(2) + 'px',
+      sx: (-px * 1.15).toFixed(2) + 'px',
+      sy: (12 - py * 0.9).toFixed(2) + 'px',
       angle: 110 + x * 35 + 'deg'
     })) {
       el.style.setProperty('--' + key, val)
     }
   }
   el.onpointerleave = el.onpointercancel = () => {
-    for (const k of ['rx', 'ry', 'x', 'y', 'angle']) el.style.removeProperty('--' + k)
+    for (const k of ['rx', 'ry', 'x', 'y', 'px', 'py', 'sx', 'sy', 'angle']) el.style.removeProperty('--' + k)
   }
   el.onpointerup = e => {
     if (e.pointerType === 'touch') el.onpointerleave()
@@ -112,6 +120,10 @@ export function openCardViewer(a, ctx) {
     ['购买日期', a.buy || '未填写'],
     ['包装到期', a.end ? `${a.end} · ${due(a.end)}` : '未设置']
   ]
+  const memberGroup = (state.groups || []).find(g => (g.itemUids || []).includes(a.uid))
+  if (memberGroup) {
+    fields.splice(3, 0, ['所属组合', `${memberGroup.name}（${memberGroup.itemUids.length} 张顺子）`])
+  }
   if (a.opened || a.paoMonths > 0) {
     const openDesc = a.opened
       ? `已开封（${a.openedAt || '未填日期'}${a.paoMonths ? ` · ${a.paoMonths}个月 → ${exp.paoEnd}` : ''}）`
@@ -198,14 +210,20 @@ export function openCardViewer(a, ctx) {
         </section>
       </div>
     </div>
-    <div class="hint">${a.hasPhoto ? '照片卡 · 点击照片翻面' : '拖动旋转模型 · 滚轮缩放 · 轻点翻面'}</div>
+    <div class="hint">${
+      a.hasPhoto
+        ? a.useCut && a.hasCut
+          ? '2.5D 悬浮抠图卡 · 倾斜感受立体景深 · 轻点翻面'
+          : '本地实拍照片卡 · 轻点翻面查看详情'
+        : '拖动旋转模型 · 滚轮缩放 · 轻点翻面'
+    }</div>
     <div class="viewerButtons">
       <button id="flip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 13a9 9 0 0 1 16-7l2 3m0-6v6h-6M21 11a9 9 0 0 1-16 7l-2-3m0 6v-6h6"/></svg><span>翻面查看详情</span></button>
-      ${onFind ? '<button type="button" id="findItemBtn" class="viewerPill" title="进入物品寻找引导模式">🧭 寻找</button>' : ''}
+      ${onFind ? `<button type="button" id="findItemBtn" class="viewerPill" title="进入物品寻找引导模式">${symbol('compass')}寻找</button>` : ''}
       <button type="button" id="sharePoster" class="viewerPill" title="生成并分享高清收藏卡海报">分享海报</button>
       ${
         isGyroSupported()
-          ? '<button type="button" id="gyroToggle" class="viewerPill" aria-pressed="false" title="用手机倾斜感应驱动镭射反光">🧭 陀螺仪</button>'
+          ? '<button type="button" id="gyroToggle" class="viewerPill" aria-pressed="false" title="用手机倾斜感应驱动镭射反光">陀螺仪</button>'
           : ''
       }
       <div id="viewTools" hidden>
@@ -231,11 +249,34 @@ export function openCardViewer(a, ctx) {
   bindShine(tilt, motion, true)
 
   let detachGyro = null
-  const prevOnClose = modal.onclose
+  const previous = modal.onclose
+  const { sequence } = ctx
+  if (sequence) {
+    const header = modal.querySelector('h2')
+    header.insertAdjacentHTML('afterend', `<div class="viewerSequence">
+      <button type="button" data-step="-1" aria-label="上一张卡片">${symbol('right')}</button>
+      <span aria-live="polite">${sequence.index + 1} / ${sequence.total}</span>
+      <button type="button" data-step="1" aria-label="下一张卡片">${symbol('right')}</button>
+    </div>`)
+    const step = delta => {
+      sequence.step(delta)
+      modal.querySelector(`[data-step="${delta}"]`)?.focus({ preventScroll: true })
+    }
+    modal.querySelectorAll('[data-step]').forEach(btn => {
+      btn.onclick = () => step(Number(btn.dataset.step))
+    })
+    modal.onkeydown = e => {
+      if (e.defaultPrevented || e.target.tagName === 'CANVAS' || e.altKey || e.ctrlKey || e.metaKey) return
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      e.preventDefault()
+      step(e.key === 'ArrowLeft' ? -1 : 1)
+    }
+  }
   modal.onclose = () => {
+    modal.onkeydown = null
     detachGyro?.()
     detachGyro = null
-    prevOnClose?.()
+    previous?.()
   }
 
   const gyroBtn = modal.querySelector('#gyroToggle')
@@ -245,7 +286,7 @@ export function openCardViewer(a, ctx) {
         detachGyro()
         detachGyro = null
         gyroBtn.setAttribute('aria-pressed', 'false')
-        gyroBtn.textContent = '🧭 陀螺仪'
+        gyroBtn.textContent = '陀螺仪'
         return
       }
       const perm = await requestGyroPermission()
@@ -253,9 +294,10 @@ export function openCardViewer(a, ctx) {
         toast('未获得设备陀螺仪权限')
         return
       }
+      if (!tilt.isConnected || !modal.open) return
       detachGyro = attachGyroTilt(tilt, motion)
       gyroBtn.setAttribute('aria-pressed', 'true')
-      gyroBtn.textContent = '🧭 感应中'
+      gyroBtn.textContent = '感应中'
       toast('倾斜手机即可体验镭射光效')
     }
   }
@@ -282,7 +324,7 @@ export function openCardViewer(a, ctx) {
 
   if (a.hasExtra) {
     ensureMediaUrl('extra', a.id).then(url => {
-      const img = modal.querySelector('#extraPreview')
+      const img = back.querySelector('#extraPreview')
       if (img && url) img.src = url
     })
   }

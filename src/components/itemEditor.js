@@ -1,3 +1,5 @@
+import { symbol } from './symbols'
+import { bindPhotoInput, preparePhoto } from './photoInput'
 import { readLabel } from '../../label'
 import { recognize } from '../../recognition'
 import { recognizeWithCloudAI } from '../cloudai'
@@ -11,7 +13,6 @@ import {
   PRESET_CAT_INDEX,
   PRESET_NAMES,
   canvasToBlob,
-  createThumbnailBlob,
   dataUrlToBlob,
   date,
   esc,
@@ -36,12 +37,13 @@ export async function openItemEditorModal(a = {}, ctx) {
   let cutUrl = a.id && a.hasCut ? await ensureMediaUrl('cut', a.id) : ''
   let extraUrl = a.id && a.hasExtra ? await ensureMediaUrl('extra', a.id) : ''
 
-  let photoBlob = null
-  let cutBlob = null
-  let thumbBlob = null
+  const draft = a.draftMedia || {}
+  let photoBlob = draft.photoBlob || null
+  let cutBlob = draft.cutBlob || null
+  let thumbBlob = draft.thumbBlob || null
   let extraBlob = null
-  let photoChanged = false
-  let cutChanged = false
+  let photoChanged = Boolean(photoBlob)
+  let cutChanged = Boolean(cutBlob)
   let extraChanged = false
 
   let useCut = Boolean(cutUrl && a.useCut)
@@ -53,21 +55,23 @@ export async function openItemEditorModal(a = {}, ctx) {
   const itemCat = a.cat && categories.includes(a.cat) ? a.cat : categories[0]
   const locations = getAllLocations()
   const spaces = state.spaces || []
+  const groups = state.groups || []
+  const currentGroupId = a.uid ? (groups.find(g => (g.itemUids || []).includes(a.uid))?.id || '') : ''
   const currentStatus = a.status || 'normal'
   const isTouch = coarsePointer.matches
+  const shared = a.shared ?? (a.id ? true : Boolean(state.defaultShared))
 
   openModal(
     a.id ? '编辑物品' : '添加物品',
-    `<form>
-      <div class="icons">
-        ${PRESET_NAMES.map((n, i) => `<button type="button" title="${n}"><img src="${i}.png" alt="${n}"></button>`).join('')}
-      </div>
+    `<form class="itemEditor">
       <input type="file" accept="image/*" hidden>
-      <div class="row capture">
-        ${isTouch ? '<button type="button" class="primary" id="snap">拍照识别</button>' : ''}
-        <button type="button" class="${isTouch ? 'soft' : 'primary'}" id="pick">选择照片</button>
+      <div class="captureZone">
+        <div class="row capture">
+          ${isTouch ? `<button type="button" class="primary" id="snap">${symbol('camera')}拍照识别</button>` : ''}
+          <button type="button" class="${isTouch ? 'soft' : 'primary'}" id="pick">选择照片</button>
+        </div>
+        <p class="scanHelp">${isTouch ? '拍清主体和包装日期，识别后可修改。' : '可拖入或粘贴照片，自动识别物品、位置标签和日期。'}</p>
       </div>
-      <p class="scanHelp">拍清物品、位置标签或包装日期，自动填写可识别的信息。</p>
       <section id="photoTools" hidden>
         <div id="preview"><img alt="卡面预览"></div>
         <div class="versions">
@@ -78,6 +82,10 @@ export async function openItemEditorModal(a = {}, ctx) {
         <div role="status" id="status"></div>
         <div id="choices"></div>
       </section>
+      <div class="presetTitle">或选择物品图标，自动填入名称和分类</div>
+      <div class="icons">
+        ${PRESET_NAMES.map((n, i) => `<button type="button" title="${n}"><img src="${i}.png" alt="${n}"></button>`).join('')}
+      </div>
       <fieldset>
         <legend>卡面材质</legend>
         <div class="materials">
@@ -88,6 +96,10 @@ export async function openItemEditorModal(a = {}, ctx) {
         </div>
       </fieldset>
       <label>物品名称<input name="item" required maxlength="60" placeholder="例如 旅行相机" value="${esc(a.name)}"></label>
+      <label>存放位置
+        <input name="loc" list="locSuggestions" required maxlength="100" placeholder="例如 书房第二层抽屉" value="${esc(a.loc)}">
+        <datalist id="locSuggestions">${locations.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
+      </label>
       <label>关联空间（选填）
         <select name="spaceId">
           <option value="">不绑定空间树</option>
@@ -101,10 +113,21 @@ export async function openItemEditorModal(a = {}, ctx) {
             .join('')}
         </select>
       </label>
-      <label>存放位置
-        <input name="loc" list="locSuggestions" required maxlength="100" placeholder="例如 书房第二层抽屉" value="${esc(a.loc)}">
-        <datalist id="locSuggestions">${locations.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
-      </label>
+      ${
+        groups.length
+          ? `<label>所属顺子组合（选填）
+              <select name="groupId">
+                <option value="">独立单卡（不加入组合）</option>
+                ${groups
+                  .map(
+                    g =>
+                      `<option value="${esc(g.id)}" ${g.id === currentGroupId ? 'selected' : ''}>${esc(g.name)}（${(g.itemUids || []).length} 张）</option>`
+                  )
+                  .join('')}
+              </select>
+            </label>`
+          : ''
+      }
       <div class="row">
         <label>分类
           <select name="cat">${categories.map(c => `<option ${itemCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -139,6 +162,11 @@ export async function openItemEditorModal(a = {}, ctx) {
               ${PAO_PRESETS.map(
                 p => `<option value="${p.value}" ${Number(a.paoMonths || 0) === p.value ? 'selected' : ''}>${p.label}</option>`
               ).join('')}
+              ${
+                Number(a.paoMonths || 0) > 0 && !PAO_PRESETS.some(p => p.value === Number(a.paoMonths))
+                  ? `<option value="${Number(a.paoMonths)}" selected>${Number(a.paoMonths)} 个月 (${Number(a.paoMonths)}M)</option>`
+                  : ''
+              }
             </select>
           </label>
         </div>
@@ -154,7 +182,7 @@ export async function openItemEditorModal(a = {}, ctx) {
           <label>单位<input name="unit" maxlength="10" placeholder="包/瓶/支" value="${esc(a.unit || '')}"></label>
           <label>最低补货线<input type="number" name="minQty" min="0" max="9999" placeholder="0=不监控" value="${a.minQty || ''}"></label>
         </div>
-        <label>价格（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
+        <label>单价（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
         <div class="row">
           <label>归属成员
             <select name="owner">
@@ -168,8 +196,8 @@ export async function openItemEditorModal(a = {}, ctx) {
           </label>
           <label>共享范围
             <select name="shared">
-              <option value="1" ${a.shared !== false ? 'selected' : ''}>👨‍👩‍👧 家庭共享</option>
-              <option value="0" ${a.shared === false ? 'selected' : ''}>🔒 仅个人私密</option>
+              <option value="1" ${shared ? 'selected' : ''}>👨‍👩‍👧 家庭共享</option>
+              <option value="0" ${!shared ? 'selected' : ''}>🔒 仅个人私密</option>
             </select>
           </label>
         </div>
@@ -181,7 +209,7 @@ export async function openItemEditorModal(a = {}, ctx) {
         </div>
       </details>
       <p id="formError" class="formError" hidden></p>
-      <button class="primary wide" type="submit">保存卡片</button>
+      <div class="captureFooter"><button class="primary wide" type="submit">保存卡片</button></div>
     </form>`
   )
 
@@ -190,6 +218,8 @@ export async function openItemEditorModal(a = {}, ctx) {
   const file = q('[type=file]')
   const buttons = [...modal.querySelectorAll('.icons button')]
   const manual = new Set(a.id ? ['item', 'loc', 'cat', 'buy', 'end'] : a.loc ? ['loc'] : [])
+  for (const key of draft.manual || []) manual.add(key)
+  if (a.name) manual.add('item')
   const assigned = new Set()
   const pick = q('#pick')
   const tools = q('#photoTools')
@@ -206,6 +236,17 @@ export async function openItemEditorModal(a = {}, ctx) {
     const url = URL.createObjectURL(blob)
     tempObjectUrls.push(url)
     return url
+  }
+
+  if (photoBlob) {
+    originalUrl = trackTempUrl(photoBlob)
+    if (cutBlob) cutUrl = trackTempUrl(cutBlob)
+    useCut = Boolean(cutBlob && a.useCut)
+    if (a.buy) manual.add('buy')
+    if (a.end) manual.add('end')
+    status.textContent = draft.recognizing
+      ? '照片已带入，之前的识别尚未完成，可点击重新识别'
+      : '照片和已填写的信息已带入，请核对后保存'
   }
 
   function showFormError(msg) {
@@ -299,11 +340,15 @@ export async function openItemEditorModal(a = {}, ctx) {
   refreshDates()
 
   function update() {
-    buttons.forEach((b, i) => b.classList.toggle('selected', i === k && !originalUrl))
+    buttons.forEach((b, i) => {
+      const selected = i === k && !originalUrl
+      b.classList.toggle('selected', selected)
+      b.setAttribute('aria-pressed', String(selected))
+    })
     tools.hidden = !originalUrl
     pick.innerHTML = originalUrl
       ? `<img width="32" height="32" style="object-fit:cover;border-radius:6px" src="${originalUrl}"> 更换照片`
-      : '选择照片'
+      : `${symbol(isTouch ? 'photos' : 'camera')}选择照片`
     if (!originalUrl) return
     preview.className = f.querySelector('[name=finish]:checked').value
     preview.querySelector('img').src = useCut && cutUrl ? cutUrl : originalUrl
@@ -348,7 +393,10 @@ export async function openItemEditorModal(a = {}, ctx) {
     job = new AbortController()
     const signal = job.signal
     const curState = getState()
-    const useCloud = curState.aiConfig?.mode === 'cloud' && Boolean(curState.aiConfig?.apiKey)
+    const useCloud =
+      curState.privacyMode === 'cloud' &&
+      curState.aiConfig?.mode === 'cloud' &&
+      Boolean(curState.aiConfig?.apiKey)
     status.textContent = useCloud
       ? '正在本地抠图并调用云端增强识别…（可先直接保存）'
       : '正在本机识别物品、位置和标签…（可先直接保存）'
@@ -392,8 +440,15 @@ export async function openItemEditorModal(a = {}, ctx) {
     fill('loc', cloud.loc || label.loc || (v.status === 'fulfilled' ? v.value?.location : ''))
     fill('buy', cloud.buy || label.buy)
     fill('end', cloud.end || label.end)
-    if (cloud.paoMonths && !f.paoMonths.value) {
-      f.paoMonths.value = String(cloud.paoMonths)
+    if (cloud.paoMonths && Number(f.paoMonths.value) === 0) {
+      const valStr = String(cloud.paoMonths)
+      if (![...f.paoMonths.options].some(opt => opt.value === valStr)) {
+        const opt = document.createElement('option')
+        opt.value = valStr
+        opt.textContent = `${cloud.paoMonths} 个月 (${cloud.paoMonths}M)`
+        f.paoMonths.append(opt)
+      }
+      f.paoMonths.value = valStr
       dates.open = true
       q('#paoFields').hidden = false
       refreshDates()
@@ -435,6 +490,7 @@ export async function openItemEditorModal(a = {}, ctx) {
       k = i
       file.value = ''
       clearAuto()
+      fill('item', PRESET_NAMES[i])
       if (!manual.has('cat')) {
         const presetCat = DEFAULT_CATS[PRESET_CAT_INDEX[i]]
         if (categories.includes(presetCat)) f.cat.value = presetCat
@@ -444,17 +500,10 @@ export async function openItemEditorModal(a = {}, ctx) {
   })
 
   update()
-  pick.onclick = () => {
-    file.removeAttribute('capture')
-    file.click()
-  }
+  const choose = bindPhotoInput(f, loadPhoto)
+  pick.onclick = () => choose()
   const snapBtn = q('#snap')
-  if (snapBtn) {
-    snapBtn.onclick = () => {
-      file.setAttribute('capture', 'environment')
-      file.click()
-    }
-  }
+  if (snapBtn) snapBtn.onclick = () => choose(true)
 
   q('#retry').onclick = async () => {
     if (!originalUrl) return
@@ -504,29 +553,16 @@ export async function openItemEditorModal(a = {}, ctx) {
     q('#pickExtra').textContent = '添加附图/凭证'
   }
 
-  file.onchange = async () => {
-    if (!file.files.length) return
+  async function loadPhoto(selected) {
     cancel()
     const current = revision
     submit.disabled = true
     showFormError('')
     try {
-      const img = await createImageBitmap(file.files[0])
-      if (current !== revision) {
-        img.close()
-        return
-      }
-      const c = document.createElement('canvas')
-      const ratio = Math.min(1, 1400 / Math.max(img.width, img.height))
-      c.width = Math.max(1, Math.round(img.width * ratio))
-      c.height = Math.max(1, Math.round(img.height * ratio))
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
-      img.close()
-
-      photoBlob = await canvasToBlob(c, 'image/webp', 0.9)
-      thumbBlob = await createThumbnailBlob(c, 420, 0.85)
+      const { canvas: c, photo, thumb } = await preparePhoto(selected)
       if (current !== revision) return
-
+      photoBlob = photo
+      thumbBlob = thumb
       originalUrl = trackTempUrl(photoBlob)
       cutUrl = ''
       cutBlob = null
@@ -538,7 +574,7 @@ export async function openItemEditorModal(a = {}, ctx) {
       update()
       processPhoto(c)
     } catch {
-      showFormError('无法读取照片，请换用 JPG、PNG 或 WebP 格式。')
+      if (current === revision) showFormError('无法读取照片，请换用 JPG、PNG 或 WebP 格式。')
     } finally {
       if (current === revision) submit.disabled = false
       file.value = ''
@@ -547,6 +583,7 @@ export async function openItemEditorModal(a = {}, ctx) {
 
   f.onsubmit = async e => {
     e.preventDefault()
+    if (submit.disabled) return
     showFormError('')
     const data = Object.fromEntries(new FormData(f))
     const name = String(data.item || '').trim()
@@ -587,6 +624,7 @@ export async function openItemEditorModal(a = {}, ctx) {
       id: itemId,
       uid: a.uid || `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       updatedAt: new Date().toISOString(),
+      createdAt: a.id ? a.createdAt || '' : new Date().toISOString(),
       owner: String(data.owner || curState.family?.activeMember || '我'),
       shared: data.shared !== '0',
       k,
@@ -629,6 +667,15 @@ export async function openItemEditorModal(a = {}, ctx) {
 
     const wasRecognizing = isRecognizing
     cancel()
-    await onSavedItem({ isEdit: Boolean(a.id), item, mediaChanges, wasRecognizing })
+    submit.disabled = true
+    try {
+      await onSavedItem({
+        isEdit: Boolean(a.id),
+        item,
+        mediaChanges,
+        wasRecognizing,
+        groupId: 'groupId' in data ? String(data.groupId || '') : undefined
+      })
+    } finally { submit.disabled = false }
   }
 }

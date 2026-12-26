@@ -1,15 +1,12 @@
 import { buildBackupPayload, validateBackupData } from './backup'
 import {
-  broadcastSync,
+  commitSnapshot,
   getMediaKey,
   getRawRecord,
-  hydrateMediaUrls,
-  normalizeState,
-  openDatabase,
-  saveRollbackSnapshotNow
+  normalizeState
 } from './db'
 import { loadLocalKey } from './local3d'
-import { createThumbnailBlob, dataUrlToBlob, defaultSpaces } from './utils'
+import { createThumbnailBlob, dataUrlToBlob, defaultSpaces, remapPins } from './utils'
 
 export const DEFAULT_SYNC_CONFIG = {
   mode: 'lan', // 'lan' | 'webdav' | 'custom'
@@ -51,11 +48,12 @@ function isDeletedAfter(tombstones, uid, updatedAt) {
 
 /**
  * Commutative tombstone union: always retains the MAX (newest) deletion timestamp
- * regardless of merge order (merge(A, B) === merge(B, A)).
+ * regardless of merge order (merge(A, B) === merge(B, A)), with a deterministic
+ * entry cap to prevent unbounded state bloat.
  */
-export function mergeTombstoneMap(localMap, remoteMap, maxAgeDays = 90) {
+export function mergeTombstoneMap(localMap, remoteMap, maxAgeDays = Infinity, maxEntries = 10000) {
   const cutoff = Date.now() - maxAgeDays * 86400000
-  const merged = {}
+  const entries = []
   const allKeys = new Set([
     ...Object.keys(localMap || {}),
     ...Object.keys(remoteMap || {})
@@ -65,9 +63,15 @@ export function mergeTombstoneMap(localMap, remoteMap, maxAgeDays = 90) {
     const b = remoteMap?.[key]
     const best = a && b ? newerTs(a, b) : a || b
     if (best && parseTs(best) >= cutoff) {
-      merged[key] = best
+      entries.push([key, best])
     }
   }
+  if (entries.length > maxEntries) {
+    entries.sort((a, b) => parseTs(b[1]) - parseTs(a[1]) || a[0].localeCompare(b[0]))
+    entries.length = maxEntries
+  }
+  const merged = {}
+  for (const [k, v] of entries) merged[k] = v
   return merged
 }
 
@@ -90,7 +94,10 @@ export function mergeSyncStates(localState, remoteState) {
   const itemTombs = mergeTombstoneMap(localState.tombstones?.items, remoteState.tombstones?.items)
   const noteTombs = mergeTombstoneMap(localState.tombstones?.notes, remoteState.tombstones?.notes)
   const spaceTombs = mergeTombstoneMap(localState.tombstones?.spaces, remoteState.tombstones?.spaces)
+  const groupTombs = mergeTombstoneMap(localState.tombstones?.groups, remoteState.tombstones?.groups)
 
+  const localIds = new Map((localState.items || []).map(i => [i.id, i.uid || `item-${i.id}`]))
+  const remoteIds = new Map((remoteState.items || []).map(i => [i.id, i.uid || `item-${i.id}`]))
   const lastSyncMs = parseTs(localState.syncConfig?.lastSyncAt)
 
   let nextId =
@@ -100,8 +107,8 @@ export function mergeSyncStates(localState, remoteState) {
       0
     ) + 1
 
-  const localByUid = new Map((localState.items || []).map(i => [i.uid || `legacy-${i.id}`, i]))
-  const remoteByUid = new Map((remoteState.items || []).map(i => [i.uid || `legacy-${i.id}`, i]))
+  const localByUid = new Map((localState.items || []).map(i => [i.uid || `item-${i.id}`, i]))
+  const remoteByUid = new Map((remoteState.items || []).map(i => [i.uid || `item-${i.id}`, i]))
   const allItemUids = new Set([...localByUid.keys(), ...remoteByUid.keys()])
 
   const mergedItems = []
@@ -175,6 +182,8 @@ export function mergeSyncStates(localState, remoteState) {
   )
 
   // Notes LWW merge
+  const targetIds = new Map(mergedItems.map(i => [i.uid, i.id]))
+  const keptIds = new Set(targetIds.values())
   const localNotesByUid = new Map((localState.notes || []).map(n => [n.uid || `note-${n.id}`, n]))
   const remoteNotesByUid = new Map((remoteState.notes || []).map(n => [n.uid || `note-${n.id}`, n]))
   const allNoteUids = new Set([...localNotesByUid.keys(), ...remoteNotesByUid.keys()])
@@ -189,9 +198,15 @@ export function mergeSyncStates(localState, remoteState) {
     if (loc && rem) {
       const latestTs = newerTs(loc.updatedAt, rem.updatedAt)
       if (isDeletedAfter(noteTombs, uid, latestTs)) continue
-      const remWins = parseTs(rem.updatedAt) > parseTs(loc.updatedAt)
+      const locMs = parseTs(loc.updatedAt)
+      const remMs = parseTs(rem.updatedAt)
+      const remWins =
+        remMs > locMs ||
+        (remMs === locMs &&
+          `${rem.text || ''}|${rem.when || ''}|${rem.done ? 1 : 0}` >
+            `${loc.text || ''}|${loc.when || ''}|${loc.done ? 1 : 0}`)
       if (remWins) {
-        chosen = { ...rem, id: loc.id, uid, link: remoteIdToMergedId.get(rem.link) || loc.link || 0 }
+        chosen = { ...rem, id: loc.id, uid, link: remoteIdToMergedId.get(rem.link) || 0 }
         stats.updatedNotes++
       } else {
         chosen = { ...loc, uid }
@@ -207,6 +222,7 @@ export function mergeSyncStates(localState, remoteState) {
       stats.addedNotes++
     }
     if (chosen) {
+      if (!keptIds.has(chosen.link)) chosen.link = 0
       if (usedNoteIds.has(chosen.id)) chosen.id = noteSeed++
       usedNoteIds.add(chosen.id)
       mergedNotes.push(chosen)
@@ -233,25 +249,67 @@ export function mergeSyncStates(localState, remoteState) {
       const remMs = parseTs(rem.updatedAt)
       const remWins = remMs > locMs || (remMs === locMs && rem.name > loc.name)
       if (remWins) {
-        mergedSpaces.push({ ...rem })
-        if (rem.hasPhoto) remoteSpacePhotosToCopy.push(sid)
+        mergedSpaces.push(remapPins(rem, remoteIds, targetIds))
+        remoteSpacePhotosToCopy.push(sid)
         stats.updatedSpaces++
       } else {
-        mergedSpaces.push({ ...loc })
+        mergedSpaces.push(remapPins(loc, localIds, targetIds))
       }
     } else if (loc) {
       if (isDeletedAfter(spaceTombs, sid, loc.updatedAt)) {
         stats.deletedSpaces++
         continue
       }
-      mergedSpaces.push({ ...loc })
+      mergedSpaces.push(remapPins(loc, localIds, targetIds))
     } else if (rem) {
       if (isDeletedAfter(spaceTombs, sid, rem.updatedAt)) continue
-      mergedSpaces.push({ ...rem })
-      if (rem.hasPhoto) remoteSpacePhotosToCopy.push(sid)
+      mergedSpaces.push(remapPins(rem, remoteIds, targetIds))
+      remoteSpacePhotosToCopy.push(sid)
       stats.updatedSpaces++
     }
   }
+
+  // Groups (card combos) LWW merge
+  const localGroupsById = new Map((localState.groups || []).map(g => [g.id, g]))
+  const remoteGroupsById = new Map((remoteState.groups || []).map(g => [g.id, g]))
+  const allGroupIds = new Set([...localGroupsById.keys(), ...remoteGroupsById.keys()])
+  const mergedGroupsRaw = []
+  for (const gid of allGroupIds) {
+    const loc = localGroupsById.get(gid)
+    const rem = remoteGroupsById.get(gid)
+    let chosen = null
+    if (loc && rem) {
+      const latestTs = newerTs(loc.updatedAt, rem.updatedAt)
+      if (isDeletedAfter(groupTombs, gid, latestTs)) continue
+      const locMs = parseTs(loc.updatedAt)
+      const remMs = parseTs(rem.updatedAt)
+      const remWins =
+        remMs > locMs ||
+        (remMs === locMs &&
+          `${rem.name || ''}|${(rem.itemUids || []).join(',')}` >
+            `${loc.name || ''}|${(loc.itemUids || []).join(',')}`)
+      chosen = remWins ? rem : loc
+    } else if (loc) {
+      if (isDeletedAfter(groupTombs, gid, loc.updatedAt)) continue
+      chosen = loc
+    } else if (rem) {
+      if (isDeletedAfter(groupTombs, gid, rem.updatedAt)) continue
+      chosen = rem
+    }
+    if (chosen) mergedGroupsRaw.push(chosen)
+  }
+  mergedGroupsRaw.sort((a, b) => parseTs(b.updatedAt) - parseTs(a.updatedAt) || a.id.localeCompare(b.id))
+  const claimedUids = new Set()
+  const mergedGroups = mergedGroupsRaw
+    .map(g => ({
+      ...g,
+      itemUids: (g.itemUids || []).filter(u => {
+        if (!targetIds.has(u) || claimedUids.has(u)) return false
+        claimedUids.add(u)
+        return true
+      })
+    }))
+    .filter(g => g.itemUids.length > 0)
 
   stats.conflicts = conflicts.length
 
@@ -269,11 +327,12 @@ export function mergeSyncStates(localState, remoteState) {
     next: nextId,
     categories,
     spaces: mergedSpaces.length ? mergedSpaces : defaultSpaces(),
+    groups: mergedGroups,
     family: {
       ...(localState.family || { name: '我的家', activeMember: '我' }),
       members: familyMembers
     },
-    tombstones: { items: itemTombs, notes: noteTombs, spaces: spaceTombs },
+    tombstones: { items: itemTombs, notes: noteTombs, spaces: spaceTombs, groups: groupTombs },
     items: mergedItems,
     notes: mergedNotes
   }
@@ -292,8 +351,10 @@ async function buildSyncHeaders(config) {
     }
   } else if (config.mode === 'webdav') {
     if (config.username || config.password) {
-      headers.Authorization =
-        'Basic ' + btoa(unescape(encodeURIComponent(`${config.username}:${config.password}`)))
+      const bytes = new TextEncoder().encode(`${config.username}:${config.password}`)
+      let binary = ''
+      for (const b of bytes) binary += String.fromCharCode(b)
+      headers.Authorization = 'Basic ' + btoa(binary)
     }
   } else if (config.mode === 'custom' && config.token) {
     headers.Authorization = `Bearer ${config.token}`
@@ -307,10 +368,19 @@ export async function runBidirectionalSync(fallbackState, config, { includeMeshe
   const withMeshes = includeMeshes !== undefined ? Boolean(includeMeshes) : Boolean(config.includeMeshes)
   const headers = await buildSyncHeaders(config)
 
-  // 1. Pull remote snapshot FIRST (without modifying local DB yet)
+  // Re-read both sides after a conflicting revision, including edits made during PUT.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await syncAttempt(fallbackState, config, url, headers, withMeshes)
+    if (result) return result
+  }
+  throw Error('同步期间数据持续变更，已保留本地修改。请稍后重试')
+}
+
+async function syncAttempt(fallbackState, config, url, headers, withMeshes) {
   let remoteIncoming = null
   const getRes = await fetch(url, {
     method: 'GET',
+    cache: 'no-store',
     headers,
     signal: AbortSignal.timeout(25000)
   })
@@ -328,12 +398,8 @@ export async function runBidirectionalSync(fallbackState, config, { includeMeshe
   const freshRaw = await getRawRecord(1)
   const freshLocal = freshRaw ? normalizeState(freshRaw) : fallbackState
 
-  // 3. Save an automatic rollback snapshot before applying remote changes
-  if (remoteIncoming) {
-    await saveRollbackSnapshotNow()
-  }
-
-  // 4. Compute merge & pre-decode all remote media/meshes in memory before writing
+  // 3. Compute merge & pre-decode all remote media/meshes in memory before writing
+  //    (Rollback snapshot is written atomically inside commitSnapshot ONLY after PUT succeeds.)
   let mergedState = freshLocal
   let stats = {
     addedItems: 0,
@@ -345,7 +411,11 @@ export async function runBidirectionalSync(fallbackState, config, { includeMeshe
     deletedSpaces: 0,
     conflicts: 0
   }
-  const mediaEntries = []
+  const pending = new Map()
+  const put = (kind, id, value) => pending.set(getMediaKey(kind, id), value)
+  const clearItem = id => {
+    for (const kind of ['photo','cut','extra','thumb','mesh']) put(kind, id, null)
+  }
 
   if (remoteIncoming) {
     const merged = mergeSyncStates(freshLocal, {
@@ -353,42 +423,50 @@ export async function runBidirectionalSync(fallbackState, config, { includeMeshe
       items: remoteIncoming.items,
       notes: remoteIncoming.notes,
       spaces: remoteIncoming.spaces || [],
-      tombstones: remoteIncoming.tombstones || { items: {}, notes: {}, spaces: {} }
+      groups: remoteIncoming.groups || [],
+      tombstones: remoteIncoming.tombstones || { items: {}, notes: {}, spaces: {}, groups: {} }
     })
     mergedState = merged.state
     stats = merged.stats
 
+    const items = new Map(mergedState.items.map(i => [i.id, i]))
+    const spaces = new Map(mergedState.spaces.map(sp => [sp.id, sp]))
+    const previous = new Map(freshLocal.items.map(i => [i.id, i]))
+    for (const item of freshLocal.items) if (!items.has(item.id)) clearItem(item.id)
+    for (const sp of freshLocal.spaces) if (!spaces.has(sp.id)) put('space-photo', sp.id, null)
+
     for (const { remoteId, targetId } of merged.remoteMediaToCopy) {
-      const bundle = remoteIncoming.media?.[String(remoteId)]
-      if (!bundle) continue
-      if (bundle.photo) {
-        const blob = dataUrlToBlob(bundle.photo)
-        if (blob) {
-          mediaEntries.push([getMediaKey('photo', targetId), blob])
-          const thumb = await createThumbnailBlob(blob).catch(() => null)
-          if (thumb) mediaEntries.push([getMediaKey('thumb', targetId), thumb])
-        }
-      }
-      if (bundle.cut) {
-        const blob = dataUrlToBlob(bundle.cut)
-        if (blob) mediaEntries.push([getMediaKey('cut', targetId), blob])
-      }
-      if (bundle.extra) {
-        const blob = dataUrlToBlob(bundle.extra)
-        if (blob) mediaEntries.push([getMediaKey('extra', targetId), blob])
+      const bundle = remoteIncoming.media[String(remoteId)] || {}
+      const item = items.get(targetId)
+      const old = previous.get(targetId)
+      for (const [kind, flag] of [['photo','hasPhoto'],['cut','hasCut'],['extra','hasExtra']]) {
+        const blob = item[flag] ? dataUrlToBlob(bundle[kind]) : null
+        if (item[flag] && !blob) throw Error(`远端「${item.name}」缺少图片，已停止同步`)
+        put(kind, targetId, blob)
+        if (kind === 'photo') put('thumb', targetId, blob ? await createThumbnailBlob(blob) : null)
       }
       if (withMeshes && bundle.mesh) {
-        const buf = base64ToGlbBuffer(bundle.mesh)
-        if (buf) mediaEntries.push([getMediaKey('mesh', targetId), buf])
+        put('mesh', targetId, base64ToGlbBuffer(bundle.mesh))
+      } else if (!old || old.photoRev !== item.photoRev || !item.hasPhoto ||
+                 old.hasCut !== item.hasCut || old.hasPhoto !== item.hasPhoto) {
+        put('mesh', targetId, null)
+      } else {
+        // Different devices can independently reach the same numeric photoRev.
+        const kind = item.hasCut ? 'cut' : 'photo'
+        const cached = await getRawRecord(getMediaKey('mesh', targetId))
+        if (cached) {
+          const source = await getRawRecord(getMediaKey(kind, targetId))
+          const replacement = pending.get(getMediaKey(kind, targetId))
+          if (!await sameBlob(source, replacement)) put('mesh', targetId, null)
+        }
       }
     }
 
     for (const sid of merged.remoteSpacePhotosToCopy) {
-      const dataUrl = remoteIncoming.spaceMedia?.[sid]
-      if (dataUrl) {
-        const blob = dataUrlToBlob(dataUrl)
-        if (blob) mediaEntries.push([getMediaKey('space-photo', sid), blob])
-      }
+      const photo = spaces.get(sid)?.hasPhoto
+      const blob = photo ? dataUrlToBlob(remoteIncoming.spaceMedia[sid]) : null
+      if (photo && !blob) throw Error('远端空间照片缺失，已停止同步')
+      put('space-photo', sid, blob)
     }
   }
 
@@ -399,55 +477,53 @@ export async function runBidirectionalSync(fallbackState, config, { includeMeshe
     syncConfig: { ...config, includeMeshes: withMeshes }
   })
 
-  // Write merged media + state (without advancing lastSyncAt yet) only if remote had data
-  // Then build payload & PUT; stamp lastSyncAt ONLY after PUT returns 2xx!
-  const payload = await buildBackupPayload(candidateState, { includeMeshes: withMeshes })
-  // Attach freshly decoded remote media not yet committed locally
-  if (remoteIncoming) {
-    for (const { remoteId, targetId } of (mergeSyncStates(freshLocal, {
-      ...remoteIncoming,
-      items: remoteIncoming.items,
-      notes: remoteIncoming.notes,
-      spaces: remoteIncoming.spaces || [],
-      tombstones: remoteIncoming.tombstones || { items: {}, notes: {}, spaces: {} }
-    }).remoteMediaToCopy)) {
-      const bundle = remoteIncoming.media?.[String(remoteId)]
-      if (bundle && !payload.media[String(targetId)]) {
-        payload.media[String(targetId)] = withMeshes
-          ? bundle
-          : { photo: bundle.photo, cut: bundle.cut, extra: bundle.extra }
-      }
-    }
-  }
+  const payload = await buildBackupPayload(candidateState, { includeMeshes: withMeshes, pendingMedia: pending })
+  if ((await getRawRecord(1))?.rev !== freshLocal.rev) return null
 
-  const putRes = await fetch(url, {
+  const conditions = {}
+  const etag = getRes.headers?.get('ETag')
+  if (etag && !etag.startsWith('W/')) conditions['If-Match'] = etag
+  else if (getRes.status === 404) conditions['If-None-Match'] = '*'
+  const serializedPayload = JSON.stringify(payload)
+  let putRes = await fetch(url, {
     method: 'PUT',
-    headers,
-    body: JSON.stringify(payload),
+    headers: { ...headers, ...conditions },
+    body: serializedPayload,
     signal: AbortSignal.timeout(45000)
   })
+  // Some WebDAV servers reject If-None-Match: * on initial upload with 400/501.
+  if (
+    config.mode === 'webdav' &&
+    conditions['If-None-Match'] === '*' &&
+    (putRes.status === 400 || putRes.status === 501)
+  ) {
+    putRes = await fetch(url, {
+      method: 'PUT',
+      headers,
+      body: serializedPayload,
+      signal: AbortSignal.timeout(45000)
+    })
+  }
+  if (putRes.status === 412) return null
   if (!putRes.ok) {
     throw Error(`上传同步快照失败（HTTP ${putRes.status}），本地同步时间未更新`)
   }
 
-  // 6. PUT succeeded! Commit merged state + media + stamped lastSyncAt atomically.
+  // 6. PUT succeeded! Atomically save rollback point & commit merged state + media + lastSyncAt.
   const finalState = normalizeState({
     ...candidateState,
     syncConfig: { ...config, includeMeshes: withMeshes, lastSyncAt: new Date().toISOString() }
   })
 
-  const database = await openDatabase()
-  const tx = database.transaction('data', 'readwrite')
-  const store = tx.objectStore('data')
-  for (const [k, v] of mediaEntries) store.put(v, k)
-  store.put(finalState, 1)
-  await new Promise((resolve, reject) => {
-    tx.oncomplete = resolve
-    tx.onabort = () => reject(tx.error || Error('同步写入本地失败'))
-    tx.onerror = () => reject(tx.error || Error('同步写入本地失败'))
-  })
-  await hydrateMediaUrls(finalState.items, finalState.spaces)
-  broadcastSync(finalState.rev)
-
+  if (!await commitSnapshot(freshLocal.rev, finalState, pending, { saveRollback: Boolean(remoteIncoming) })) {
+    return null
+  }
   return { state: finalState, stats, createdRemote: !remoteIncoming }
+}
+
+async function sameBlob(a, b) {
+  if (!a || !b || a.size !== b.size) return false
+  const x = new Uint8Array(await a.arrayBuffer())
+  const y = new Uint8Array(await b.arrayBuffer())
+  return x.every((value, i) => value === y[i])
 }

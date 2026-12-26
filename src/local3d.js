@@ -1,6 +1,11 @@
 import { getMediaKey, getRawRecord, saveMeshIfCurrent } from './db'
 
-const SERVER_ORIGIN = 'http://127.0.0.1:47831'
+function getServerOrigin() {
+  if (typeof location !== 'undefined' && location.protocol === 'http:') {
+    return location.origin
+  }
+  return 'http://127.0.0.1:47831'
+}
 
 const STAGE_LABELS = {
   idle: '就绪',
@@ -36,7 +41,7 @@ export function loadLocalKey() {
 
 export async function checkLocal3dHealth() {
   try {
-    const res = await fetch(`${SERVER_ORIGIN}/health`, {
+    const res = await fetch(`${getServerOrigin()}/health`, {
       signal: AbortSignal.timeout(1500)
     })
     if (!res.ok) return { ok: false }
@@ -48,7 +53,7 @@ export async function checkLocal3dHealth() {
 
 export async function cancelLocal3dJob() {
   const key = await loadLocalKey()
-  const res = await fetch(`${SERVER_ORIGIN}/cancel`, {
+  const res = await fetch(`${getServerOrigin()}/cancel`, {
     method: 'POST',
     headers: { 'X-Mythings': key },
     signal: AbortSignal.timeout(5000)
@@ -58,7 +63,7 @@ export async function cancelLocal3dJob() {
 
 export async function shutdownLocal3dServer() {
   const key = await loadLocalKey()
-  const res = await fetch(`${SERVER_ORIGIN}/shutdown`, {
+  const res = await fetch(`${getServerOrigin()}/shutdown`, {
     method: 'POST',
     headers: { 'X-Mythings': key },
     signal: AbortSignal.timeout(5000)
@@ -89,7 +94,7 @@ export async function generateMeshForItem(item, { onProgress, signal } = {}) {
     : AbortSignal.timeout(250000)
 
   try {
-    const res = await fetch(`${SERVER_ORIGIN}/generate`, {
+    const res = await fetch(`${getServerOrigin()}/generate`, {
       method: 'POST',
       headers: { 'X-Mythings': key },
       body: blob,

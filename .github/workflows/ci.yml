@@ -34,3 +34,9 @@ jobs:
 
       - name: Run Python local3d server & sync tests
         run: python -m unittest discover -s local3d -p "test_*.py" -v
+
+      - name: Install Playwright Chromium for browser E2E
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Run browser feature E2E tests
+        run: npm run test:features

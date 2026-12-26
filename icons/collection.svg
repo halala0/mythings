@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 520 270" fill="none">
+  <defs>
+    <linearGradient id="obsidian" x2=".85" y2="1">
+      <stop stop-color="#3a4559"/><stop offset=".32" stop-color="#1e2636"/><stop offset=".7" stop-color="#141a26"/><stop offset="1" stop-color="#2c374c"/>
+    </linearGradient>
+    <linearGradient id="blue" x2=".95" y2=".6">
+      <stop stop-color="#eaf4ff"/><stop offset=".24" stop-color="#b7d8fb"/><stop offset=".6" stop-color="#6fa5e8"/><stop offset="1" stop-color="#3c6eb5"/>
+    </linearGradient>
+    <linearGradient id="silver" x2=".75" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".3" stop-color="#e8edf4"/><stop offset=".68" stop-color="#cfd8e4"/><stop offset="1" stop-color="#aeb9ca"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="1" y2=".8">
+      <stop stop-color="#fff"/><stop offset=".24" stop-color="#c6d3e5"/><stop offset=".52" stop-color="#f8fafd"/><stop offset=".78" stop-color="#9fb0c7"/><stop offset="1" stop-color="#eef3f9"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="1" y2=".37">
+      <stop stop-color="#e8f2ff" stop-opacity="0"/><stop offset=".36" stop-color="#fff" stop-opacity=".22"/><stop offset=".4" stop-color="#fff" stop-opacity="0"/><stop offset=".72" stop-color="#dbeafe" stop-opacity="0"/><stop offset=".94" stop-color="#a5ccfb" stop-opacity=".34"/><stop offset="1" stop-color="#93c5fd" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="starFace" x1=".15" y1=".2" x2=".68" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".5" stop-color="#eef4fb"/><stop offset=".8" stop-color="#cde0f7"/><stop offset="1" stop-color="#b4cde9"/>
+    </linearGradient>
+    <linearGradient id="starEdge" x2=".97" y2=".46">
+      <stop stop-color="#9db1ca"/><stop offset=".32" stop-color="#8cb7ea"/><stop offset=".65" stop-color="#f4f8fd"/><stop offset="1" stop-color="#7c92b0"/>
+    </linearGradient>
+    <filter id="depth" x="-55%" y="-50%" width="210%" height="220%">
+      <feDropShadow dx="1" dy="9" stdDeviation="8" flood-color="#17243d" flood-opacity=".22"/>
+    </filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="9"/></filter>
+    <path id="gem" d="M-4-54Q0-64 4-54C12-23 21-12 50-5Q62-1 50 4C19 12 12 21 4 53Q0 64-4 53C-11 24-22 11-50 4Q-62 0-50-5C-21-13-12-21-4-54Z"/>
+    <rect id="plate" x="-74" y="-96" rx="17" width="148" height="192"/>
+    <g id="etch" stroke="#fff">
+      <rect x="-66" y="-88" rx="12" width="132" height="176" opacity=".62"/>
+      <g transform="rotate(-35)" opacity=".36" stroke-width=".8">
+        <ellipse rx="75" ry="54"/><ellipse rx="72" ry="51"/><ellipse rx="69" ry="48"/>
+      </g>
+      <path d="M-53-73h19m-19 5h9M34 73h19m-9-5h9" stroke-linecap="round" stroke-width="2" opacity=".72"/>
+    </g>
+  </defs>
+  <g stroke="white" opacity=".68" transform="rotate(-14 260 130)">
+    <ellipse cx="260" cy="130" rx="246" ry="68"/><ellipse cx="260" cy="130" rx="226" ry="98" stroke-dasharray="2 6"/>
+  </g>
+  <ellipse cx="270" cy="245" rx="148" ry="10" fill="#334c78" opacity=".18" filter="url(#glow)"/>
+  <g transform="translate(171 139) rotate(-21) scale(.89)" filter="url(#depth)">
+    <use xlink:href="#plate" y="4" fill="#5e87bf" stroke="#6f97cb" stroke-width="5"/>
+    <use xlink:href="#plate" fill="url(#blue)" stroke="url(#edge)" stroke-width="5"/>
+    <use xlink:href="#etch"/><use xlink:href="#gem" fill="white" opacity=".68" transform="scale(.7)"/>
+  </g>
+  <g transform="translate(357 146) rotate(23) scale(.88)" filter="url(#depth)">
+    <use xlink:href="#plate" y="4" fill="#99a6b8" stroke="#aab6c7" stroke-width="5"/>
+    <use xlink:href="#plate" fill="url(#silver)" stroke="url(#edge)" stroke-width="5"/>
+    <use xlink:href="#etch"/><use xlink:href="#gem" fill="white" opacity=".75" transform="scale(.7)"/>
+  </g>
+  <g transform="translate(266 122) rotate(7)" filter="url(#depth)">
+    <use xlink:href="#plate" y="5" fill="#182030" stroke="#2f3b52" stroke-width="6"/>
+    <use xlink:href="#plate" fill="url(#obsidian)" stroke="url(#edge)" stroke-width="6"/>
+    <use xlink:href="#plate" fill="url(#shine)" stroke="#dce6f5" stroke-width="1.5"/>
+    <use xlink:href="#etch"/>
+    <g transform="translate(0 -6) scale(.89)" filter="url(#depth)">
+      <use xlink:href="#gem" y="5" fill="url(#starEdge)" stroke="#8ea4c2"/>
+      <use xlink:href="#gem" fill="url(#starFace)" stroke="#fff" stroke-width="2"/>
+      <path d="M0-53Q-1-1-50 0Q-1 0 0 52Q-1 0 50 0Q0-2 0-53" fill="white" opacity=".88"/>
+    </g>
+    <g fill="white"><use xlink:href="#gem" transform="translate(44 -52) scale(.17)"/><use xlink:href="#gem" transform="translate(-45 41) scale(.12)"/></g>
+    <text x="-52" y="76" font-family="Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="-.6" fill="#eef4fc">mythings</text>
+  </g>
+  <g fill="#fff">
+    <use xlink:href="#gem" transform="translate(81 84) scale(.26)"/>
+    <use xlink:href="#gem" transform="translate(410 36) scale(.20)"/>
+    <use xlink:href="#gem" transform="translate(465 185) scale(.28)"/>
+    <use xlink:href="#gem" transform="translate(150 215) scale(.17)"/>
+    <use xlink:href="#gem" transform="translate(328 74) scale(.18)"/>
+    <circle cx="56" cy="176" r="3.5"/><circle cx="173" cy="31" r="2.8"/><circle cx="451" cy="102" r="3.5"/>
+  </g>
+  <g fill="#5b82b8">
+    <use xlink:href="#gem" transform="translate(60 106) scale(.15)"/>
+    <use xlink:href="#gem" transform="translate(436 201) scale(.13)"/>
+    <circle cx="473" cy="91" r="2.8"/>
+  </g>
+</svg>

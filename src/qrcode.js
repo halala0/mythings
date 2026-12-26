@@ -224,7 +224,7 @@ export function encodeQrMatrix(text) {
   for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmt >>> (14 - i)) & 1) === 1)
 
   for (let i = 0; i < 8; i++) setFunc(8, N - 1 - i, ((fmt >>> i) & 1) === 1)
-  for (let i = 0; i < 7; i++) setFunc(N - 7 + i, 8, ((fmt >>> (14 - i)) & 1) === 1)
+  for (let i = 0; i < 7; i++) setFunc(N - 1 - i, 8, ((fmt >>> (14 - i)) & 1) === 1)
 
   return { size: N, version, matrix: mat }
 }
@@ -295,9 +295,9 @@ export async function renderBoxStickerBlob(space, { pathLabel, itemCount, boxNum
   ctx.textAlign = 'center'
   ctx.fillText('✦  MYTHINGS  ✦', W / 2, 103)
 
-  // QR code in center
+  // QR code in center (ISO/IEC 18004 requires >= 4-module quiet zone)
   const qrCanvas = document.createElement('canvas')
-  drawQrToCanvas(qrCanvas, buildBoxQrPayload(space.id), { cellSize: 11, quiet: 3 })
+  drawQrToCanvas(qrCanvas, buildBoxQrPayload(space.id), { cellSize: 11, quiet: 4 })
   const qrSize = 390
   ctx.drawImage(qrCanvas, (W - qrSize) / 2, 168, qrSize, qrSize)
 
@@ -343,7 +343,7 @@ export function openSpaceQrStickerModal(space, { pathLabel, itemCount, boxNumber
     </div>`
   )
 
-  drawQrToCanvas(modal.querySelector('#spaceQrCanvas'), payload, { cellSize: 7, quiet: 3 })
+  drawQrToCanvas(modal.querySelector('#spaceQrCanvas'), payload, { cellSize: 7, quiet: 4 })
 
   modal.querySelector('#downloadSticker').onclick = async () => {
     try {

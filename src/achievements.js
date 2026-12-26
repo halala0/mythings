@@ -1,10 +1,10 @@
 import { getEffectiveExpiry } from './utils'
 
 export const ALBUM_THEMES = [
-  { key: 'aurora', label: '极光紫', grad: 'linear-gradient(135deg, #6849da 0%, #8f7bff 50%, #64c2ff 100%)' },
-  { key: 'sunset', label: '暖日玫瑰', grad: 'linear-gradient(135deg, #e86f8c 0%, #f59f7f 55%, #ffd39b 100%)' },
-  { key: 'glacier', label: '深海冰晶', grad: 'linear-gradient(135deg, #275d8c 0%, #4d9cd6 55%, #8ce2ec 100%)' },
-  { key: 'obsidian', label: '黑金典藏', grad: 'linear-gradient(135deg, #161621 0%, #2f2a36 55%, #8c6628 100%)' }
+  { key: 'aurora', label: '静谧海蓝', grad: 'linear-gradient(135deg, #1f3b68 0%, #3b69a8 55%, #74a3d8 100%)' },
+  { key: 'sunset', label: '拉丝钛银', grad: 'linear-gradient(135deg, #4b5563 0%, #7d8999 55%, #b8c2cf 100%)' },
+  { key: 'glacier', label: '深海冰晶', grad: 'linear-gradient(135deg, #1e4b75 0%, #3d82bd 55%, #8bc6e8 100%)' },
+  { key: 'obsidian', label: '黑金典藏', grad: 'linear-gradient(135deg, #11151d 0%, #262e3d 55%, #4b586e 100%)' }
 ]
 
 export function getAlbumTheme(key) {

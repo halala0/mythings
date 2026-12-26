@@ -1,34 +1,34 @@
 import { computeAchievements } from './achievements'
 import { getStorageStats } from './db'
-import { date, days, esc, getEffectiveExpiry } from './utils'
+import { date, days, esc } from './utils'
+
+function recordedDate(it) {
+  if (!it.createdAt) return it.buy
+  if (!String(it.createdAt).includes('T')) return it.createdAt
+  const d = new Date(it.createdAt)
+  return Number.isFinite(+d) ? new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : it.buy
+}
 
 export function computeAnnualReport(state, year = new Date().getFullYear(), stats = {}, baseDate = date()) {
   const yearStr = String(year)
   const allItems = state.items || []
-  const items =
-    year === 'all'
-      ? allItems
-      : allItems.filter(it => {
-          const buyYear = (it.buy || '').slice(0, 4)
-          const updYear = (it.updatedAt || '').slice(0, 4)
-          return buyYear === yearStr || updYear === yearStr || (!buyYear && !updYear)
-        })
-
+  const inYear = value => Boolean(value) && (year === 'all' || String(value).slice(0, 4) === yearStr)
+  const items = year === 'all' ? allItems : allItems.filter(it => inYear(recordedDate(it)))
+  const qty = value => Math.max(0, Number(value ?? 1) || 0)
+  const price = it => Math.max(0, Number(it.price) || 0)
+  const held = allItems.filter(it => !['used', 'archived'].includes(it.status) && qty(it.qty) > 0)
   const totalItems = items.length
-  const totalQty = items.reduce((s, it) => s + Math.max(0, Number(it.qty ?? 1)), 0)
-  const totalValue = items.reduce((s, it) => {
-    const p = Number(it.price)
-    if (!Number.isFinite(p) || p <= 0) return s
-    return s + p * Math.max(1, Number(it.qty ?? 1))
-  }, 0)
-
-  const companionOverYear = allItems.filter(it => it.buy && days(it.buy, baseDate) <= -365).length
-  const handledExpiryCount = allItems.filter(
-    it =>
-      it.status === 'used' ||
-      it.status === 'archived' ||
-      Boolean(getEffectiveExpiry(it, state.dueThreshold || 30).date)
-  ).length
+  const totalQty = held.reduce((s, it) => s + qty(it.qty), 0)
+  const totalValue = held.reduce((s, it) => s + price(it) * qty(it.qty), 0)
+  const purchased = allItems.filter(it => inYear(it.buy))
+  const purchaseValue = purchased.reduce((s, it) => s + price(it) * qty(it.purchaseQty ?? it.qty), 0)
+  const hasEvent = (it, matches) => Array.isArray(it.statusHistory) &&
+    it.statusHistory.some(ev => inYear(ev?.date) && matches(ev))
+  const usedCount = allItems.filter(it => hasEvent(it, ev => ev.status === 'used')).length
+  const handledExpiryCount = allItems.filter(it => hasEvent(it, ev => ev.hadExpiry)).length
+  const companions = held.filter(it => it.buy && days(it.buy, baseDate) <= 0)
+    .sort((a, b) => a.buy.localeCompare(b.buy))
+  const companionOverYear = companions.filter(it => days(it.buy, baseDate) <= -365).length
 
   const catMap = new Map()
   const locMap = new Map()
@@ -53,8 +53,7 @@ export function computeAnnualReport(state, year = new Date().getFullYear(), stat
     .slice(0, 3)
     .map(([loc, count]) => ({ loc, count }))
 
-  // Pick most treasured item: favorite with highest price -> highest price -> first favorite -> first item
-  const scoredTreasure = [...allItems].sort((a, b) => {
+  const scoredTreasure = [...items].sort((a, b) => {
     const favScore = Number(Boolean(b.fav)) - Number(Boolean(a.fav))
     const priceDiff = (Number(b.price) || 0) - (Number(a.price) || 0)
     if (priceDiff !== 0) return priceDiff
@@ -69,6 +68,10 @@ export function computeAnnualReport(state, year = new Date().getFullYear(), stat
     allItemsCount: allItems.length,
     totalQty,
     totalValue: Math.round(totalValue * 100) / 100,
+    purchaseValue: Math.round(purchaseValue * 100) / 100,
+    purchaseCount: purchased.length,
+    usedCount,
+    longestCompanion: companions[0] || null,
     companionOverYear,
     handledExpiryCount,
     meshCount: stats.meshCount || 0,
@@ -124,10 +127,10 @@ export async function renderAnnualReportPosterBlob(report) {
 
   // 4 KPI glass cards (2x2)
   const kpis = [
-    { val: String(report.totalItems), label: '记录物品总数', accent: '#c9b8ff' },
-    { val: report.totalValue > 0 ? `¥${report.totalValue.toLocaleString('zh-CN')}` : `${report.totalQty} 件`, label: report.totalValue > 0 ? '已记录物品总价值' : '累计物品总数量', accent: '#ffd89a' },
-    { val: String(report.companionOverYear), label: '陪伴超过一年的物品', accent: '#9ae8ff' },
-    { val: String(report.handledExpiryCount), label: '科学管理/处理的效期物品', accent: '#ffb5d2' }
+    { val: String(report.totalItems), label: '新增收藏卡', accent: '#c9b8ff' },
+    { val: `¥${report.purchaseValue.toLocaleString('zh-CN')}`, label: '已记录购买金额（估算）', accent: '#ffd89a' },
+    { val: String(report.usedCount), label: '标记用完的物品', accent: '#9ae8ff' },
+    { val: String(report.handledExpiryCount), label: '用完或归档的效期物品', accent: '#ffb5d2' }
   ]
   kpis.forEach((k, idx) => {
     const col = idx % 2
@@ -144,7 +147,7 @@ export async function renderAnnualReportPosterBlob(report) {
 
     ctx.fillStyle = k.accent
     ctx.font = '800 64px Arial, "Microsoft YaHei", sans-serif'
-    ctx.fillText(k.val, x + 38, y + 108)
+    ctx.fillText(k.val, x + 38, y + 108, 365)
 
     ctx.fillStyle = 'rgba(240, 238, 255, 0.82)'
     ctx.font = '500 28px "Microsoft YaHei", system-ui, sans-serif'
@@ -214,7 +217,7 @@ export async function renderAnnualReportPosterBlob(report) {
   ctx.fillStyle = 'rgba(220, 215, 255, 0.56)'
   ctx.font = '500 26px system-ui, "Microsoft YaHei", sans-serif'
   ctx.textAlign = 'center'
-  ctx.fillText('mythings v4.0 · 本地优先的 3D 实体物品收藏册', W / 2, H - 96)
+  ctx.fillText('mythings v4.2 · 本地优先的 3D 实体物品收藏册', W / 2, H - 96)
 
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => (blob ? resolve(blob) : reject(Error('年度海报导出失败'))), 'image/png')
@@ -226,6 +229,15 @@ export async function openAnnualReportModal(ctx) {
   const currentYear = new Date().getFullYear()
   const stats = await getStorageStats().catch(() => ({ meshCount: 0 }))
 
+  const years = new Set([currentYear, currentYear - 1])
+  const addYear = value => {
+    if (/^\d{4}-\d{2}-\d{2}/.test(value)) years.add(Number(value.slice(0, 4)))
+  }
+  for (const it of getState().items) {
+    addYear(recordedDate(it))
+    addYear(it.buy)
+    for (const event of it.statusHistory || []) addYear(event?.date)
+  }
   const renderFor = selectedYear => {
     const report = computeAnnualReport(getState(), selectedYear, stats)
     openModal(
@@ -233,8 +245,9 @@ export async function openAnnualReportModal(ctx) {
       `<div class="reportModal">
         <div class="row between wrapRow" style="margin-top:0">
           <select id="reportYearSel" style="width:auto;padding:7px 12px;font-size:13px">
-            <option value="${currentYear}" ${String(selectedYear) === String(currentYear) ? 'selected' : ''}>${currentYear} 年度</option>
-            <option value="${currentYear - 1}" ${String(selectedYear) === String(currentYear - 1) ? 'selected' : ''}>${currentYear - 1} 年度</option>
+            ${[...years].sort((a, b) => b - a).map(year =>
+              `<option value="${year}" ${selectedYear === year ? 'selected' : ''}>${year} 年度</option>`
+            ).join('')}
             <option value="all" ${selectedYear === 'all' ? 'selected' : ''}>全部时间总览</option>
           </select>
           <button type="button" class="primary slim" id="exportReportPoster">🖼️ 导出年度分享海报</button>
@@ -244,17 +257,21 @@ export async function openAnnualReportModal(ctx) {
           <div class="reportTag">✦ mythings</div>
           <h3>我的 ${esc(report.year)} 收藏报告</h3>
           <div class="reportKpis">
-            <div><b>${report.totalItems}</b><span>记录物品</span></div>
-            <div><b>${report.totalValue > 0 ? `¥${report.totalValue}` : `${report.totalQty} 件`}</b><span>${
-      report.totalValue > 0 ? '已记录总价值' : '物品总件数'
-    }</span></div>
-            <div><b>${report.companionOverYear}</b><span>陪伴超一年</span></div>
-            <div><b>${report.handledExpiryCount}</b><span>效期管理/处理</span></div>
+            <div><b>${report.totalItems}</b><span>新增收藏卡</span></div>
+            <div><b>¥${report.purchaseValue}</b><span>购买金额估算（${report.purchaseCount} 张）</span></div>
+            <div><b>${report.usedCount}</b><span>标记用完</span></div>
+            <div><b>${report.handledExpiryCount}</b><span>用完或归档的效期物品</span></div>
           </div>
+        </div>
+        <p class="scanHelp">新增按建卡日期统计，旧卡缺少建卡日期时按购买日期统计。金额按购买日期、已填单价和首次记录数量估算。用完与归档从 v4.1 开始记录，每张卡在所选时段只计一次。</p>
+        <div class="settingGroup">
+          <h3>当前持有 · 全部年份</h3>
+          <p>${report.totalQty} 件 · 估值 ¥${report.totalValue} · 陪伴超一年 ${report.companionOverYear} 张</p>
+          ${report.longestCompanion ? `<p>陪伴最久：${esc(report.longestCompanion.name)}（${esc(report.longestCompanion.buy)} 购入）</p>` : ''}
         </div>
 
         <div class="settingGroup">
-          <h3>分类占比</h3>
+          <h3>新增收藏分类占比</h3>
           ${
             report.topCategories.length
               ? report.topCategories

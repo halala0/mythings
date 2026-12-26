@@ -50,7 +50,10 @@ export function formatShoppingListText(restock) {
 export function openRestockModal(ctx) {
   const { modal, getState, openModal, onAdjustQty, onRestockItem, onOpenItem, toast } = ctx
 
-  const renderModal = () => {
+  openModal('🛒 物品消耗与补货清单', '<div id="restockBody" class="settings"></div>')
+  const body = modal.querySelector('#restockBody')
+
+  const renderBody = () => {
     const state = getState()
     const restock = computeRestockList(state)
     const renderRow = (it, badgeText, cls) => `
@@ -61,7 +64,7 @@ export function openRestockModal(ctx) {
         </button>
         <div class="qtyStepper">
           <button type="button" class="soft slim" data-qty-step="${it.id}" data-delta="-1" aria-label="减少 1">－</button>
-          <b>${it.qty}${esc(it.unit || '')}</b>
+          <b>${it.qty ?? 1}${esc(it.unit || '')}</b>
           <button type="button" class="soft slim" data-qty-step="${it.id}" data-delta="1" aria-label="增加 1">＋</button>
           ${
             cls !== 'ok'
@@ -71,44 +74,46 @@ export function openRestockModal(ctx) {
         </div>
       </div>`
 
-    openModal(
-      '🛒 物品消耗与补货清单',
-      `<div class="settings">
-        <div class="row between wrapRow" style="margin:0">
-          <span class="scanHelp" style="margin:0">已用完 <b>${restock.outOfStock.length}</b> · 建议补货 <b>${restock.lowStock.length}</b> · 正常监控 ${restock.healthy.length}</span>
-          <button type="button" class="primary slim" id="copyShoppingList">📋 复制购物清单</button>
-        </div>
+    body.innerHTML = `
+      <div class="row between wrapRow" style="margin:0">
+        <span class="scanHelp" style="margin:0">已用完 <b>${restock.outOfStock.length}</b> · 建议补货 <b>${restock.lowStock.length}</b> · 正常监控 ${restock.healthy.length}</span>
+        <button type="button" class="primary slim" id="copyShoppingList">📋 复制购物清单</button>
+      </div>
 
-        ${
-          restock.outOfStock.length
-            ? `<div class="reminderGroup expired"><h3>🔴 已用完（${restock.outOfStock.length}）</h3>${restock.outOfStock
-                .map(it => renderRow(it, `已用完`, 'out'))
-                .join('')}</div>`
-            : ''
-        }
-        ${
-          restock.lowStock.length
-            ? `<div class="reminderGroup urgent"><h3>🟠 建议补货（${restock.lowStock.length}）</h3>${restock.lowStock
-                .map(it => renderRow(it, `低于警戒线 ${it.minQty}${it.unit || ''}`, 'low'))
-                .join('')}</div>`
-            : ''
-        }
-        ${
-          restock.healthy.length
-            ? `<div class="reminderGroup"><h3>🟢 库存正常（${restock.healthy.length}）</h3>${restock.healthy
-                .map(it => renderRow(it, `警戒线 ${it.minQty}${it.unit || ''}`, 'ok'))
-                .join('')}</div>`
-            : ''
-        }
-        ${
-          !restock.outOfStock.length && !restock.lowStock.length && !restock.healthy.length
-            ? '<p class="hint">在编辑物品的「更多信息」中设置「最低补货库存」（如抽纸设为 2），即可自动跟踪消耗并生成购物清单。</p>'
-            : ''
-        }
-      </div>`
-    )
+      ${
+        restock.outOfStock.length
+          ? `<div class="reminderGroup expired"><h3>🔴 已用完（${restock.outOfStock.length}）</h3>${restock.outOfStock
+              .map(it => renderRow(it, `已用完`, 'out'))
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        restock.lowStock.length
+          ? `<div class="reminderGroup urgent"><h3>🟠 建议补货（${restock.lowStock.length}）</h3>${restock.lowStock
+              .map(it =>
+                renderRow(
+                  it,
+                  `${Number(it.qty ?? 1) < it.minQty ? '低于' : '已达'}警戒线 ${it.minQty}${it.unit || ''}`,
+                  'low'
+                )
+              )
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        restock.healthy.length
+          ? `<div class="reminderGroup"><h3>🟢 库存正常（${restock.healthy.length}）</h3>${restock.healthy
+              .map(it => renderRow(it, `警戒线 ${it.minQty}${it.unit || ''}`, 'ok'))
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        !restock.outOfStock.length && !restock.lowStock.length && !restock.healthy.length
+          ? '<p class="hint">在编辑物品的「更多信息」中设置「最低补货库存」（如抽纸设为 2），即可自动跟踪消耗并生成购物清单。</p>'
+          : ''
+      }`
 
-    modal.querySelector('#copyShoppingList').onclick = async () => {
+    body.querySelector('#copyShoppingList').onclick = async () => {
       const text = formatShoppingListText(restock)
       try {
         await navigator.clipboard.writeText(text)
@@ -118,22 +123,22 @@ export function openRestockModal(ctx) {
       }
     }
 
-    modal.querySelectorAll('[data-restock-show]').forEach(btn => {
+    body.querySelectorAll('[data-restock-show]').forEach(btn => {
       btn.onclick = () => onOpenItem(Number(btn.dataset.restockShow))
     })
-    modal.querySelectorAll('[data-qty-step]').forEach(btn => {
+    body.querySelectorAll('[data-qty-step]').forEach(btn => {
       btn.onclick = async () => {
         await onAdjustQty(Number(btn.dataset.qtyStep), Number(btn.dataset.delta))
-        renderModal()
+        renderBody()
       }
     })
-    modal.querySelectorAll('[data-refill]').forEach(btn => {
+    body.querySelectorAll('[data-refill]').forEach(btn => {
       btn.onclick = async () => {
         await onRestockItem(Number(btn.dataset.refill))
-        renderModal()
+        renderBody()
       }
     })
   }
 
-  renderModal()
+  renderBody()
 }

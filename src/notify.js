@@ -33,55 +33,97 @@ export async function syncAllNotifications(state) {
   if (isNativeCapacitor()) {
     return syncNativeLocalNotifications(state)
   }
-  const sent = checkAndDispatchNotifications(state)
-  return { mode: getRuntimePlatform(), dispatched: sent }
-}
-
-function getSentSet() {
+  const mode = getRuntimePlatform()
+  if (state?.notificationsEnabled && getNotificationPermission() !== 'granted') {
+    return { mode, dispatched: 0, denied: true }
+  }
   try {
-    const raw = JSON.parse(localStorage.getItem(SENT_KEY) || '{}')
-    if (raw.day !== date()) return new Set()
-    return new Set(Array.isArray(raw.ids) ? raw.ids : [])
+    return { mode, dispatched: checkAndDispatchNotifications(state) }
   } catch {
-    return new Set()
+    return { mode, dispatched: 0, error: true }
   }
 }
 
-function saveSentSet(set) {
+function getSentStore() {
   try {
-    localStorage.setItem(SENT_KEY, JSON.stringify({ day: date(), ids: [...set] }))
+    const raw = JSON.parse(localStorage.getItem(SENT_KEY) || '{}')
+    const persistent = new Set(Array.isArray(raw.persistent) ? raw.persistent.slice(-500) : [])
+    const daily = raw.day === date() && Array.isArray(raw.ids) ? new Set(raw.ids) : new Set()
+    return { daily, persistent }
+  } catch {
+    return { daily: new Set(), persistent: new Set() }
+  }
+}
+
+function saveSentStore(store) {
+  try {
+    localStorage.setItem(
+      SENT_KEY,
+      JSON.stringify({
+        day: date(),
+        ids: [...store.daily].slice(-500),
+        persistent: [...store.persistent].slice(-500)
+      })
+    )
   } catch {
     // ignore storage restrictions
   }
 }
 
-export function sendTestNotification() {
+export async function sendTestNotification() {
+  if (isNativeCapacitor()) {
+    try {
+      const plugin = window.Capacitor?.Plugins?.LocalNotifications
+      if (!plugin || (await plugin.requestPermissions()).display !== 'granted') return false
+      await plugin.schedule({ notifications: [{ id: 2147483647, title: 'mythings 提醒测试', body: '系统通知已开启' }] })
+      return true
+    } catch { return false }
+  }
   if (!isNotificationSupported() || Notification.permission !== 'granted') return false
-  new Notification('mythings 提醒测试', {
-    body: '桌面提醒已开启！页面运行时将自动推送物品到期与备忘提醒。'
-  })
-  return true
+  try {
+    new Notification('mythings 提醒测试', {
+      body: '桌面提醒已开启！页面运行时将自动推送物品到期与备忘提醒。'
+    })
+    return true
+  } catch { return false }
 }
 
 export function checkAndDispatchNotifications(state) {
-  if (!state?.notificationsEnabled) return 0
+  if (isNativeCapacitor() || !state?.notificationsEnabled) return 0
   if (!isNotificationSupported() || Notification.permission !== 'granted') return 0
 
-  const sent = getSentSet()
+  const sent = getSentStore()
   const now = new Date()
+  const clockPassed = +now >= Date.parse(`${date()}T${state.reminderTime || '09:00'}`)
   let dispatched = 0
 
-  // 1. Expiring / expired items (using effective package/PAO date & per-item threshold)
+  // 1. Expiring / expired items (expired & overdue items notify once persistently, not every day)
   for (const item of state.items || []) {
     const st = item.status || 'normal'
     if (st === 'used' || st === 'archived') continue
+    if (!clockPassed) break
+    if (st === 'lent' && item.returnBy) {
+      const lentDiff = days(item.returnBy)
+      if (lentDiff <= 3) {
+        const lentKey = `lent:${item.uid || item.id}:${item.returnBy}`
+        const bucket = lentDiff < 0 ? sent.persistent : sent.daily
+        if (!bucket.has(lentKey)) {
+          new Notification('🟡 借出归还提醒', {
+            body: `${item.name}（借给 ${item.lentTo || '朋友'}）预计 ${item.returnBy} 归还`
+          })
+          bucket.add(lentKey)
+          dispatched++
+        }
+      }
+    }
     const exp = getEffectiveExpiry(item, state.dueThreshold || 30)
     if (!exp.date) continue
     const diff = days(exp.date)
     if (diff > exp.threshold) continue
-    const key = `item:${item.id}:${exp.date}`
-    if (sent.has(key)) continue
-    sent.add(key)
+    const key = diff < 0 ? `item-expired:${item.uid || item.id}:${exp.date}` : `item:${item.uid || item.id}:${exp.date}`
+    const bucket = diff < 0 ? sent.persistent : sent.daily
+    if (bucket.has(key)) continue
+    bucket.add(key)
     const iconEmoji = item.cat === '药品' ? '💊' : item.cat === '美妆' ? '🧴' : '⏳'
     const title = diff < 0 ? `${iconEmoji} 物品已过期` : `${iconEmoji} 物品即将过期`
     const kindText = exp.source === 'pao' ? '开封使用期' : '有效期'
@@ -91,14 +133,16 @@ export function checkAndDispatchNotifications(state) {
     dispatched++
   }
 
-  // 2. Due memos
+  // 2. Due memos (one-shot overdue memos notify once persistently instead of re-nagging daily)
   for (const note of state.notes || []) {
     if (note.done || !note.when) continue
     const targetTime = Date.parse(note.when)
     if (!Number.isFinite(targetTime) || targetTime > now.getTime()) continue
-    const key = `note:${note.id}:${note.when}`
-    if (sent.has(key)) continue
-    sent.add(key)
+    const key = `note:${note.uid || note.id}:${note.when}`
+    const isRepeating = Boolean(note.repeat && note.repeat !== 'none')
+    const bucket = isRepeating ? sent.daily : sent.persistent
+    if (bucket.has(key)) continue
+    bucket.add(key)
     const linked = (state.items || []).find(a => a.id === note.link)
     new Notification('📝 mythings 备忘提醒', {
       body: linked ? `${note.text}\n关联物品：${linked.name}（${linked.loc}）` : note.text
@@ -106,6 +150,6 @@ export function checkAndDispatchNotifications(state) {
     dispatched++
   }
 
-  if (dispatched > 0) saveSentSet(sent)
+  if (dispatched > 0) saveSentStore(sent)
   return dispatched
 }

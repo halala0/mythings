@@ -5,7 +5,7 @@ const fs = require('fs')
 
 ;(async () => {
   const b = await chromium.launch({
-    channel: 'msedge',
+    ...(process.env.CI ? {} : { channel: 'msedge' }),
     args: ['--enable-unsafe-swiftshader']
   })
   try {
@@ -418,7 +418,7 @@ const fs = require('fs')
     await p.locator('.open:has-text("随手速记手电筒")').first().click()
     await p.locator('#flip').click()
     await p.locator('#edit').click()
-    await p.click('#moreFields summary')
+    if (!(await p.locator('#moreFields').evaluate(el => el.open))) await p.click('#moreFields summary')
     await p.fill('[name=qty]', '1')
     await p.fill('[name=unit]', '把')
     await p.fill('[name=minQty]', '2')

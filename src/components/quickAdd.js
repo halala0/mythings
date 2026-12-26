@@ -1,11 +1,12 @@
+import { bindPhotoInput, preparePhoto } from './photoInput'
+import { symbol } from './symbols'
 import { readLabel } from '../../label'
 import { recognize } from '../../recognition'
 import { recognizeWithCloudAI } from '../cloudai'
-import { reloadIfChanged } from '../db'
 import {
   DEFAULT_CATS,
-  canvasToBlob,
-  createThumbnailBlob,
+  FINISH_KEYS,
+  FINISH_NAMES,
   dataUrlToBlob,
   esc,
   getSpacePath
@@ -32,11 +33,18 @@ export function openQuickAddModal(ctx) {
   const recentLocs = getRecentLocations(state, 6)
   const spaces = state.spaces || []
 
+  let recognizing = false
+  let suggestions = {}
   let photoBlob = null
   let thumbBlob = null
   let cutBlob = null
-  let previewUrl = ''
-  let aiCat = categories[0] || '其他'
+  let photoUrl = ''
+  let cutUrlStr = ''
+  let useCut = true
+  let selectedFinish = 'prism'
+  const touch = matchMedia('(pointer: coarse)').matches
+  const defaultCat = categories.includes('其他') ? '其他' : categories[0]
+  const manual = new Set()
   let boundSpaceId = recentLocs[0]?.spaceId || ''
   let abortCtrl = null
   const tempUrls = []
@@ -48,22 +56,41 @@ export function openQuickAddModal(ctx) {
   }
 
   openModal(
-    '⚡ 快速记录',
+    '快速记录',
     `<form id="quickAddForm" class="quickForm">
-      <button type="button" class="quickPhotoBox" id="quickPhotoBtn">
-        <img id="quickPhotoImg" alt="预览" hidden>
-        <div id="quickPhotoPlaceholder">
-          <span class="quickCamIcon">📷</span>
-          <b>点击拍照 / 选择照片</b>
-          <small>AI 自动识别名称与抠图（可跳过直接输入）</small>
-        </div>
-      </button>
-      <div id="quickAiHint" class="scanHelp" style="text-align:center;margin:6px 0"></div>
-
-      <label>物品名称
-        <input name="item" id="quickItemName" required maxlength="60" placeholder="例如 蓝牙耳机、护手霜">
-      </label>
-
+      <input type="file" accept="image/*" hidden>
+      <div class="captureZone quickCapture">
+        <button type="button" class="quickPhotoBox" id="quickPhotoBtn" aria-label="选择或更换物品照片">
+          <img id="quickPhotoImg" alt="物品预览" hidden>
+          <span id="quickPhotoPlaceholder">
+            <span class="quickCamIcon">${symbol(touch ? 'photos' : 'camera')}</span>
+            <b>${touch ? '从相册选择' : '点击选择或拖入照片'}</b>
+            <small>${touch ? '自动识别名称、分类与日期' : '也可粘贴图片，自动识别名称、分类与日期'}</small>
+          </span>
+        </button>
+        <button type="button" id="quickRemove" aria-label="移除照片" hidden>×</button>
+        ${touch ? `<button type="button" id="quickSnap" class="primary">${symbol('camera')}拍照识别</button>` : ''}
+      </div>
+      <div id="quickCutSwitch" class="quickCutSwitch" hidden>
+        <button type="button" class="soft slim on" data-quick-cut="1">2.5D 悬浮抠图</button>
+        <button type="button" class="soft slim" data-quick-cut="0">原图直出卡</button>
+      </div>
+      <div id="quickAiHint" class="scanHelp" role="status"></div>
+      <div class="quickFinishRow" role="radiogroup" aria-label="选择卡面材质">
+        ${FINISH_KEYS.map(
+          (k, i) => `<label class="quickFinishChip ${k}"><input type="radio" name="quickFinish" value="${k}" ${
+            k === selectedFinish ? 'checked' : ''
+          }><span>${FINISH_NAMES[i]}</span></label>`
+        ).join('')}
+      </div>
+      <div class="quickFields">
+        <label>物品名称
+          <input name="item" id="quickItemName" required maxlength="60" placeholder="例如 蓝牙耳机">
+        </label>
+        <label>分类
+          <select name="cat">${categories.map(cat => `<option ${cat === defaultCat ? 'selected' : ''}>${esc(cat)}</option>`).join('')}</select>
+        </label>
+      </div>
       <label>存放位置
         <input name="loc" id="quickItemLoc" required maxlength="100" placeholder="例如 卧室 · 床头柜" value="${esc(
           recentLocs[0]?.loc || ''
@@ -73,8 +100,7 @@ export function openQuickAddModal(ctx) {
       ${
         recentLocs.length
           ? `<div class="quickRecent">
-              <small>最近使用：</small>
-              <div class="quickChips">
+              <div class="quickChips" aria-label="最近使用的位置">
                 ${recentLocs
                   .map(
                     r =>
@@ -88,9 +114,16 @@ export function openQuickAddModal(ctx) {
           : ''
       }
 
-      <div class="row between" style="margin-top:14px">
-        <button type="button" class="soft slim" id="quickMoreBtn">﹀ 更多信息（完整表单）</button>
-        <button type="submit" class="primary" id="quickSaveBtn" style="flex:1">✦ 收入卡册</button>
+      <details id="quickDates">
+        <summary>购买与到期日期（选填）</summary>
+        <div class="row"><label>购买日期<input type="date" name="buy"></label>
+          <label>到期日期<input type="date" name="end"></label></div>
+        <button type="button" class="soft slim" id="ignoreDates">清空日期</button>
+      </details>
+      <label class="inlineCheck"><input name="shareNew" type="checkbox" ${state.defaultShared ? 'checked' : ''}>加入家庭共享</label>
+      <div class="row between captureFooter">
+        <button type="button" class="soft slim" id="quickMoreBtn">更多信息 ${symbol('right')}</button>
+        <button type="submit" class="primary" id="quickSaveBtn" style="flex:1">${symbol('sparkle')}收入卡册</button>
       </div>
     </form>`
   )
@@ -102,100 +135,201 @@ export function openQuickAddModal(ctx) {
   const photoImg = modal.querySelector('#quickPhotoImg')
   const placeholder = modal.querySelector('#quickPhotoPlaceholder')
 
-  modal.onclose = () => {
+  const dates = modal.querySelector('#quickDates')
+  const more = modal.querySelector('#quickMoreBtn')
+  const save = modal.querySelector('#quickSaveBtn')
+  const remove = modal.querySelector('#quickRemove')
+  const cutSwitch = modal.querySelector('#quickCutSwitch')
+  const category = form.elements.namedItem('cat')
+  const summary = dates.querySelector('summary')
+
+  const refreshQuickPhotoPreview = () => {
+    const showCut = Boolean(cutUrlStr && useCut)
+    photoImg.src = showCut ? cutUrlStr : photoUrl
+    photoImg.classList.toggle('cutPreview', showCut)
+    cutSwitch.hidden = !cutUrlStr
+    cutSwitch.querySelectorAll('[data-quick-cut]').forEach(btn => {
+      btn.classList.toggle('on', (btn.dataset.quickCut === '1') === showCut)
+    })
+  }
+  cutSwitch.querySelectorAll('[data-quick-cut]').forEach(btn => {
+    btn.onclick = () => {
+      useCut = btn.dataset.quickCut === '1'
+      refreshQuickPhotoPreview()
+    }
+  })
+  form.querySelectorAll('[name=quickFinish]').forEach(radio => {
+    radio.onchange = () => {
+      selectedFinish = radio.value
+    }
+  })
+  const markLocation = () => {
+    modal.querySelectorAll('[data-quick-loc]').forEach(btn =>
+      btn.setAttribute('aria-pressed', String(btn.dataset.quickLoc === locInput.value)))
+  }
+  const resetSuggestions = () => {
+    suggestions = {}
+    for (const field of [nameInput, locInput, category, form.buy, form.end]) {
+      if (manual.has(field.name)) continue
+      if (field.classList.contains('autofilled')) field.value = field === category ? defaultCat : ''
+      field.classList.remove('autofilled')
+    }
+    summary.textContent = '购买与到期日期（选填）'
+    markLocation()
+  }
+  const fill = (field, value) => {
+    if (!value || manual.has(field.name)) return
+    field.value = value
+    if (field.value) field.classList.add('autofilled')
+  }
+  modal.querySelector('#ignoreDates').onclick = () => {
+    for (const field of [form.buy, form.end]) {
+      field.value = ''
+      field.dispatchEvent(new Event('input'))
+    }
+    summary.textContent = '购买与到期日期（选填）'
+  }
+  for (const field of [nameInput, locInput, category, form.buy, form.end]) {
+    field.oninput = field.onchange = () => {
+      manual.add(field.name)
+      field.classList.remove('autofilled')
+      if (field === locInput) markLocation()
+    }
+  }
+  markLocation()
+  const resolveSpace = () => {
+    const loc = locInput.value.trim()
+    if (boundSpaceId && getSpacePath(spaces, boundSpaceId) === loc) return boundSpaceId
+    return spaces.find(sp => getSpacePath(spaces, sp.id) === loc)?.id || ''
+  }
+  const cleanup = () => {
     abortCtrl?.abort()
     for (const u of tempUrls) URL.revokeObjectURL(u)
     tempUrls.length = 0
   }
 
+  modal.onclose = cleanup
   modal.querySelectorAll('[data-quick-loc]').forEach(btn => {
     btn.onclick = () => {
       locInput.value = btn.dataset.quickLoc
+      locInput.dispatchEvent(new Event('input'))
       boundSpaceId = btn.dataset.quickSpace || ''
     }
   })
 
-  modal.querySelector('#quickPhotoBtn').onclick = () => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = 'image/*'
-    input.onchange = async () => {
-      if (!input.files?.length) return
-      abortCtrl?.abort()
-      abortCtrl = new AbortController()
-      const signal = abortCtrl.signal
-      aiHint.textContent = '正在压缩并识别物品…'
-      try {
-        const img = await createImageBitmap(input.files[0])
-        const c = document.createElement('canvas')
-        const ratio = Math.min(1, 1400 / Math.max(img.width, img.height))
-        c.width = Math.max(1, Math.round(img.width * ratio))
-        c.height = Math.max(1, Math.round(img.height * ratio))
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
-        img.close()
+  const choose = bindPhotoInput(form, async file => {
+    abortCtrl?.abort()
+    abortCtrl = new AbortController()
+    const signal = abortCtrl.signal
+    more.disabled = save.disabled = true
+    recognizing = true
+    form.setAttribute('aria-busy', 'true')
+    aiHint.textContent = '正在读取照片…'
+    try {
+      const { canvas: c, photo, thumb } = await preparePhoto(file)
+      if (signal.aborted) return
+      for (const url of tempUrls.splice(0)) URL.revokeObjectURL(url)
+      photoBlob = photo
+      thumbBlob = thumb
+      resetSuggestions()
+      remove.hidden = false
+      aiHint.textContent = '正在识别物品与日期，可以先填写其他信息…'
+      more.disabled = save.disabled = false
+      cutBlob = null
+      cutUrlStr = ''
+      useCut = true
+      photoUrl = trackUrl(photoBlob)
+      photoImg.src = photoUrl
+      photoImg.hidden = false
+      placeholder.hidden = true
+      cutSwitch.hidden = true
 
-        photoBlob = await canvasToBlob(c, 'image/webp', 0.9)
-        thumbBlob = await createThumbnailBlob(c, 420, 0.85)
-        cutBlob = null
-        previewUrl = trackUrl(photoBlob)
-        photoImg.src = previewUrl
-        photoImg.hidden = false
-        placeholder.hidden = true
+      const curState = getState()
+      const useCloud =
+        curState.privacyMode === 'cloud' &&
+        curState.aiConfig?.mode === 'cloud' &&
+        Boolean(curState.aiConfig?.apiKey)
+      const ocrTask = readLabel(c, signal)
+      const visTask = recognize(
+        c,
+        cutUrl => {
+          if (signal.aborted || !cutUrl) return
+          const b = dataUrlToBlob(cutUrl)
+          if (b) {
+            cutBlob = b
+            cutUrlStr = trackUrl(b)
+            refreshQuickPhotoPreview()
+          }
+        },
+        signal
+      )
+      const cloudTask = useCloud
+        ? recognizeWithCloudAI(c, curState.aiConfig, categories, signal)
+        : Promise.resolve(null)
 
-        const curState = getState()
-        const useCloud = curState.aiConfig?.mode === 'cloud' && Boolean(curState.aiConfig?.apiKey)
-        const ocrTask = readLabel(c, signal)
-        const visTask = recognize(
-          c,
-          cutUrl => {
-            if (signal.aborted || !cutUrl) return
-            const b = dataUrlToBlob(cutUrl)
-            if (b) {
-              cutBlob = b
-              photoImg.src = trackUrl(b)
-            }
-          },
-          signal
-        )
-        const cloudTask = useCloud
-          ? recognizeWithCloudAI(c, curState.aiConfig, categories, signal)
-          : Promise.resolve(null)
+      const [v, t, cl] = await Promise.allSettled([visTask, ocrTask, cloudTask])
+      if (signal.aborted) return
+      const found = v.status === 'fulfilled' ? v.value?.items?.[0] : null
+      const label = t.status === 'fulfilled' ? t.value || {} : {}
+      const cloud = cl.status === 'fulfilled' && cl.value ? cl.value : {}
 
-        const [v, t, cl] = await Promise.allSettled([visTask, ocrTask, cloudTask])
-        if (signal.aborted) return
-        const found = v.status === 'fulfilled' ? v.value?.items?.[0] : null
-        const label = t.status === 'fulfilled' ? t.value || {} : {}
-        const cloud = cl.status === 'fulfilled' && cl.value ? cl.value : {}
+      suggestions = { memo: cloud.memo || '', paoMonths: cloud.paoMonths || 0 }
+      fill(form.buy, cloud.buy || label.buy)
+      fill(form.end, cloud.end || label.end)
+      if (form.buy.value || form.end.value) {
+        dates.open = true
+        summary.textContent = '请核对日期（选填）'
+      }
+      const suggestedName = cloud.item || label.item || found?.name || ''
+      const suggestedCat = cloud.cat || label.cat || found?.category || ''
+      const suggestedLoc = cloud.loc || label.loc || (v.status === 'fulfilled' ? v.value?.location : '')
 
-        const suggestedName = cloud.item || label.item || found?.name || ''
-        const suggestedCat = cloud.cat || label.cat || found?.category || ''
-        const suggestedLoc = cloud.loc || label.loc || (v.status === 'fulfilled' ? v.value?.location : '')
-
-        if (suggestedName && !nameInput.value.trim()) {
-          nameInput.value = suggestedName
-          nameInput.classList.add('autofilled')
-        }
-        if (suggestedCat && categories.includes(suggestedCat)) aiCat = suggestedCat
-        if (suggestedLoc && !locInput.value.trim()) {
-          locInput.value = suggestedLoc
-          locInput.classList.add('autofilled')
-        }
-        aiHint.textContent = suggestedName ? `AI ✦ 已识别：${suggestedName}（${aiCat}）` : '照片已就绪，请填写名称保存'
-      } catch {
-        aiHint.textContent = '无法读取该照片，请换用 JPG / PNG'
+      fill(nameInput, suggestedName)
+      if (categories.includes(suggestedCat)) fill(category, suggestedCat)
+      fill(locInput, suggestedLoc)
+      markLocation()
+      const count = form.querySelectorAll('.autofilled').length
+      aiHint.textContent = count ? `已自动填写 ${count} 项，请核对` : '照片已就绪，请核对物品信息'
+    } catch {
+      if (!signal.aborted) aiHint.textContent = '无法读取该照片，请换用 JPG / PNG'
+    } finally {
+      if (!signal.aborted) {
+        more.disabled = save.disabled = false
+        recognizing = false
+        form.removeAttribute('aria-busy')
       }
     }
-    input.click()
+  })
+  modal.querySelector('#quickPhotoBtn').onclick = () => choose()
+  if (touch) modal.querySelector('#quickSnap').onclick = () => choose(true)
+  remove.onclick = () => {
+    cleanup()
+    photoBlob = cutBlob = thumbBlob = null
+    photoUrl = cutUrlStr = ''
+    cutSwitch.hidden = true
+    photoImg.removeAttribute('src')
+    photoImg.hidden = remove.hidden = true
+    placeholder.hidden = false
+    form.removeAttribute('aria-busy')
+    recognizing = more.disabled = save.disabled = false
+    aiHint.textContent = ''
+    resetSuggestions()
   }
 
   modal.querySelector('#quickMoreBtn').onclick = () => {
     const draft = {
       name: nameInput.value.trim(),
       loc: locInput.value.trim(),
-      cat: aiCat,
-      spaceId: boundSpaceId
+      cat: category.value,
+      finish: selectedFinish,
+      spaceId: resolveSpace(),
+      ...suggestions,
+      buy: form.buy.value, end: form.end.value,
+      shared: form.shareNew.checked,
+      draftMedia: { photoBlob, thumbBlob, cutBlob, recognizing, manual: [...manual] },
+      useCut: Boolean(cutBlob && useCut)
     }
-    abortCtrl?.abort()
+    cleanup()
     onSwitchFullEdit(draft)
   }
 
@@ -207,28 +341,26 @@ export function openQuickAddModal(ctx) {
       toast('请填写物品名称和存放位置')
       return
     }
-    abortCtrl?.abort()
-
-    let curState = getState()
-    const fresher = await reloadIfChanged(curState.rev)
-    if (fresher) curState = fresher
-    const itemId = curState.next
-
-    // Match spaceId by exact path if user edited location manually
-    let resolvedSpaceId = boundSpaceId
-    if (!resolvedSpaceId || getSpacePath(spaces, resolvedSpaceId) !== loc) {
-      const matchedSp = spaces.find(s => getSpacePath(spaces, s.id) === loc)
-      resolvedSpaceId = matchedSp ? matchedSp.id : ''
+    if (save.disabled) return
+    if (form.buy.value && form.end.value && form.buy.value > form.end.value) {
+      dates.open = true
+      form.end.focus()
+      toast('到期日期不能早于购买日期')
+      return
     }
+    save.disabled = true
+    abortCtrl?.abort()
+    const curState = getState()
+    const resolvedSpaceId = resolveSpace()
 
     const hasPhoto = Boolean(photoBlob)
     const hasCut = Boolean(cutBlob)
     const item = {
-      id: itemId,
+      createdAt: new Date().toISOString(),
       uid: `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       updatedAt: new Date().toISOString(),
       owner: curState.family?.activeMember || '我',
-      shared: true,
+      shared: form.shareNew.checked,
       k: 0,
       name,
       loc,
@@ -237,42 +369,43 @@ export function openQuickAddModal(ctx) {
       lentTo: '',
       returnBy: '',
       locHistory: [],
-      finish: 'prism',
-      cat: aiCat,
-      buy: '',
-      end: '',
+      finish: selectedFinish,
+      cat: category.value,
+      buy: form.buy.value,
+      end: form.end.value,
       opened: false,
       openedAt: '',
-      paoMonths: 0,
+      paoMonths: suggestions.paoMonths || 0,
       remindDays: 0,
       qty: 1,
       unit: '',
       minQty: 0,
       price: '',
-      memo: '',
+      memo: suggestions.memo || '',
       fav: false,
       hasPhoto,
       hasCut,
       hasExtra: false,
-      useCut: hasCut,
+      useCut: Boolean(hasCut && useCut),
       photoRev: hasPhoto ? 1 : 0,
       demo: false
     }
 
     const mediaChanges = hasPhoto
-      ? { id: itemId, photo: photoBlob, thumb: thumbBlob, cut: cutBlob || null }
+      ? { photo: photoBlob, thumb: thumbBlob, cut: cutBlob || null }
       : null
 
-    await onCommitMutate(
-      latest => ({
-        ...latest,
-        next: Math.max(latest.next, itemId + 1),
-        items: [item, ...latest.items]
-      }),
+    const result = await onCommitMutate(
+      latest => {
+        const id = latest.next
+        if (mediaChanges) mediaChanges.id = id
+        return { ...latest, next: id + 1, items: [{ ...item, id }, ...latest.items] }
+      },
       `✦ 「${name}」已收入卡册`,
       { added: true, mediaChanges }
     )
+    if (!result) save.disabled = false
   }
 
-  setTimeout(() => nameInput.focus(), 50)
+  if (!touch) nameInput.focus({ preventScroll: true })
 }

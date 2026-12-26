@@ -183,6 +183,7 @@ function openPinModal(space, x, y, ctx) {
       y: Number(y.toFixed(4)),
       label,
       childSpaceId,
+      itemUid: spaceItems.find(it => it.id === itemId)?.uid || '',
       itemId
     }
     const nowIso = new Date().toISOString()
@@ -233,6 +234,23 @@ export function renderSpacesPage(container, ctx) {
       }
     </div>`
 
+  const bindScanQrBtn = () => {
+    const scanBtn = container.querySelector('#scanBoxQrBtn')
+    if (!scanBtn) return
+    scanBtn.onclick = () =>
+      openQrScanLookupModal({
+        modal: ctx.modal,
+        openModal: ctx.openModal,
+        spaces,
+        toast,
+        onFoundSpace: spaceId => {
+          activeSpaceId = spaceId
+          spaceViewMode = 'tree'
+          renderSpacesPage(container, ctx)
+        }
+      })
+  }
+
   if (spaceViewMode === 'room3d') {
     const resolvedStyle =
       roomStyle === 'auto'
@@ -260,6 +278,7 @@ export function renderSpacesPage(container, ctx) {
       roomStyle = e.target.value
       renderSpacesPage(container, ctx)
     }
+    bindScanQrBtn()
 
     const host = container.querySelector('#roomCanvasHost')
     const hud = container.querySelector('#roomHud')
@@ -495,21 +514,7 @@ export function renderSpacesPage(container, ctx) {
     }
   })
 
-  const scanBtn = container.querySelector('#scanBoxQrBtn')
-  if (scanBtn) {
-    scanBtn.onclick = () =>
-      openQrScanLookupModal({
-        modal: ctx.modal,
-        openModal: ctx.openModal,
-        spaces,
-        toast,
-        onFoundSpace: spaceId => {
-          activeSpaceId = spaceId
-          spaceViewMode = 'tree'
-          renderSpacesPage(container, ctx)
-        }
-      })
-  }
+  bindScanQrBtn()
 
   container.querySelectorAll('[data-space]').forEach(btn => {
     btn.onclick = () => {
@@ -550,11 +555,19 @@ export function renderSpacesPage(container, ctx) {
       }
       activeSpaceId = activeSpace.parentId || ''
       pinMode = false
+      const nowIso = new Date().toISOString()
       await onMutate(
         latest => ({
           ...latest,
-          spaces: latest.spaces.filter(s => !desc.has(s.id)),
-          items: latest.items.map(it => (desc.has(it.spaceId) ? { ...it, spaceId: '' } : it))
+          spaces: latest.spaces
+            .filter(s => !desc.has(s.id))
+            .map(s => {
+              const pins = s.pins || []
+              const cleaned = pins.map(p => (p.childSpaceId && desc.has(p.childSpaceId) ? { ...p, childSpaceId: '' } : p))
+              const changed = cleaned.some((p, i) => p !== pins[i])
+              return changed ? { ...s, pins: cleaned, updatedAt: nowIso } : s
+            }),
+          items: latest.items.map(it => (desc.has(it.spaceId) ? { ...it, spaceId: '', updatedAt: nowIso } : it))
         }),
         `已删除空间「${activeSpace.name}」`
       )

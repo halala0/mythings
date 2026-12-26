@@ -1,6 +1,6 @@
 {
   "name": "mythings",
-  "version": "4.0.0",
+  "version": "4.2.0",
   "description": "Local-first 3D collectible inventory cards with offline AI recognition, OCR, and TripoSR 3D reconstruction.",
   "main": "main.js",
   "engines": {
@@ -20,7 +20,9 @@
     "test:label": "node label-test.cjs",
     "test:features": "node features-test.cjs",
     "test:3d": "node model-test.cjs",
-    "test:all": "npm run test:unit && npm test && npm run test:features && npm run test:ai && npm run test:label"
+    "test:regression": "node regression-test.cjs",
+    "test:interface": "node interface-test.cjs",
+    "test:all": "npm run test:unit && npm test && npm run test:features && npm run test:regression && npm run test:interface && npm run test:ai && npm run test:label"
   },
   "keywords": [
     "inventory",

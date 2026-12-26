@@ -29,7 +29,8 @@ const {
   getEffectiveStatus,
   addMonthsIso,
   getEffectiveExpiry,
-  advanceRepeatDateTime
+  advanceRepeatDateTime,
+  nextRepeatOccurrence
 } = loadEsm('src/utils.js')
 const {
   validateBackupData,
@@ -53,6 +54,13 @@ const { buildBoxQrPayload, encodeQrMatrix, parseBoxQrPayload } = loadEsm('src/qr
 const { computeRestockList, formatShoppingListText } = loadEsm('src/components/restock.js')
 const { buildStateIndexes } = loadEsm('src/core/perf.js')
 const { computeAnnualReport } = loadEsm('src/report.js')
+const { checkAndDispatchNotifications } = loadEsm('src/notify.js')
+const {
+  assignItemToGroup,
+  buildCollectionDisplayEntries,
+  resolveComboMembers
+} = loadEsm('src/components/combos.js')
+const { suggestComboName } = loadEsm('src/components/gestures.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -537,8 +545,9 @@ test('v3.1 family share excludes unlinked personal memos by default and respects
     { id: 4, text: '给妈妈的提醒', link: 0, visibility: 'member', visibleTo: '妈妈' }
   ]
   const forAll = filterShareableFamilyData(s, { targetMember: '' })
-  assert.equal(forAll.sharedNotes.length, 2)
-  assert.equal(forAll.excludedPrivateNotes, 2)
+  assert.deepEqual(forAll.sharedNotes.map(n => n.id), [3])
+  assert.equal(forAll.excludedPrivateNotes, 3)
+  assert.deepEqual(filterShareableFamilyData(s, {targetMember:'妈妈'}).sharedNotes.map(n=>n.id), [3,4])
   assert.equal(forAll.sharedNotes.some(n => n.text.includes('医院') || n.text.includes('贷款')), false)
 
   const forDad = filterShareableFamilyData(s, { targetMember: '爸爸' })
@@ -572,7 +581,7 @@ test('v3.1 notification IDs never collide across 500 memos, schedules lent >3d, 
   const schedule = buildNotificationSchedule(s, '2026-12-26', Date.parse('2026-12-26T08:00:00'))
   const idSet = new Set(schedule.map(e => e.id))
   assert.equal(idSet.size, schedule.length, 'Every scheduled notification must have a unique ID')
-  assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('老王') && e.at === '2027-01-17T10:00'))
+  assert.ok(schedule.some(e => e.kind === 'lent' && e.body.includes('老王') && e.at === '2027-01-17T09:00'))
   assert.equal(schedule.filter(e => e.scheduleState === 'scheduled').length, 60)
   assert.ok(schedule.filter(e => e.scheduleState === 'deferred').length >= 20)
 })
@@ -680,4 +689,256 @@ test('v4.0 annual collection report computes value, companionship, top categorie
   assert.equal(rep.treasuredItem.name, '复古相机')
   assert.ok(rep.topCategories.length >= 3)
   assert.equal(rep.meshCount, 2)
+})
+
+test('v4.1 annual stats distinguish creation, purchases, stock and recorded usage', () => {
+  const items = [
+    { id: 1, buy: '2025-12-20', createdAt: '2026-03-03', qty: 0, price: 50, purchaseQty: 2,
+      status: 'used', statusHistory: [{ date: '2026-04-01', status: 'used', hadExpiry: true }] },
+    { id: 2, buy: '2026-03-01', qty: 0, price: 25, end: '2026-05-01' },
+    { id: 3, qty: 2, price: 40, updatedAt: '2026-02-03', buy: '2024-05-05' },
+    { id: 4, updatedAt: '2026-03-05', status: 'archived', price: 100 }
+  ]
+  const report = y => computeAnnualReport({ items }, y, {}, '2026-12-31')
+  const year = report(2026)
+  assert.deepEqual([year.totalItems, year.purchaseCount, year.purchaseValue], [2, 1, 0])
+  assert.deepEqual([year.totalQty, year.totalValue, year.longestCompanion.id], [2, 80, 3])
+  assert.deepEqual([year.usedCount, year.handledExpiryCount], [1, 1])
+  assert.equal(report(2025).purchaseValue, 100)
+  assert.equal(report(2025).totalItems, 0)
+  assert.equal(report(2025).handledExpiryCount, 0)
+})
+
+test('v4.1 reminder clock catches up once, preserves future and expired events, and advances repeat dates', () => {
+  const s = { reminderTime: '13:30', items: [
+    { id: 1, end: '2030-04-07', status: 'lent', returnBy: '2030-04-06' },
+    { id: 2, end: '2030-04-01' }
+  ], notes: [{ id: 3, when: '2030-04-04T13:00', repeat: 'weekly' }] }
+  const at = t => Date.parse('2030-04-05T' + t)
+  const plan = (t, booked) => buildNotificationSchedule(s, '2030-04-05', at(t), booked)
+  assert.equal(plan('08:00')[0].at, '2030-04-05T13:30')
+  const list = plan('15:00')
+  assert.equal(list.filter(e => Date.parse(e.at) === at('15:01')).length, 2)
+  assert.equal(list.find(e => e.kind === 'note').at, '2030-04-11T13:00')
+  assert.equal(list.find(e => e.itemId === 2).scheduleState, 'past')
+  const booked = { [list[0].key]: { day: '2030-04-05', at: list[0].at } }
+  assert.equal(plan('15:02', booked).find(e => e.key === list[0].key).scheduleState, 'past')
+})
+
+test('v4.1 remaps legacy pins on ID collision, preserves UID on subsequent sync and drops deleted items', () => {
+  const local = { items: [{ id: 1, uid: 'L' }], spaces: [] }
+  const remote = { items: [{ id: 1, uid: 'R' }], spaces: [{ id: 's', pins: [{ itemId: 1, label: 'R' }] }] }
+  const merged = mergeSyncStates(local, remote).state
+  const pin = merged.spaces[0].pins[0]
+  assert.equal(pin.itemUid, 'R')
+  assert.equal(pin.itemId, merged.items.find(it => it.uid === 'R').id)
+  assert.notEqual(pin.itemId, 1)
+  const deleted = { items: [], spaces: [], tombstones: { items: { R: '2020-01-01' } } }
+  for (const [a, b] of [[merged, deleted], [deleted, merged]]) {
+    const result = mergeSyncStates(a, b).state
+    assert.equal(result.items.length, 1)
+    assert.equal(result.spaces[0].pins.length, 0)
+  }
+})
+
+test('v4.1 repeated merge import has independent IDs for cards, pins and memos', () => {
+  const item = { id: 1, uid: 'x', name: 'camera', loc: 'desk' }
+  const note = { id: 3, uid: 'memo', text: 'charge', link: 1 }
+  const common = { items: [item], notes: [note], categories: [] }
+  const merged = mergeBackupRecords({ ...common, spaces: [] }, { ...common,
+    spaces: [{ id: 'sp', pins: [{ itemId: 1, itemUid: 'x' }] }] }).state
+  assert.notEqual(merged.items[0].uid, 'x')
+  assert.notEqual(merged.notes[0].uid, 'memo')
+  assert.equal(merged.notes[0].link, merged.items[0].id)
+  assert.equal(merged.spaces[0].pins[0].itemUid, merged.items[0].uid)
+})
+
+test('v4.1.1 ISO QR format copy 2 matches copy 1 bit-for-bit across versions 1-6', () => {
+  const expected = (0x5412).toString(2).padStart(15, '0')
+  for (const sample of ['a', 'mythings:space:sp-bed', 'mythings:space:sp-nightstand', 'x'.repeat(55), 'x'.repeat(75), 'x'.repeat(95)]) {
+    const { size: N, matrix } = encodeQrMatrix(sample)
+    const copy1 = []
+    for (let i = 0; i <= 5; i++) copy1.push(matrix[8][i])
+    copy1.push(matrix[8][7], matrix[8][8], matrix[7][8])
+    for (let i = 5; i >= 0; i--) copy1.push(matrix[i][8])
+
+    const copy2 = []
+    for (let i = 0; i < 7; i++) copy2.push(matrix[N - 1 - i][8])
+    for (let i = 0; i < 8; i++) copy2.push(matrix[8][N - 8 + i])
+
+    assert.equal(copy1.join(''), expected)
+    assert.equal(copy2.join(''), expected)
+  }
+})
+
+test('v4.1.1 nextRepeatOccurrence preserves month-end anchor day and runs O(1) across years', () => {
+  assert.equal(
+    nextRepeatOccurrence('2026-01-31T09:00', 'monthly', Date.parse('2026-02-28T08:00')),
+    '2026-02-28T09:00'
+  )
+  assert.equal(
+    nextRepeatOccurrence('2026-01-31T09:00', 'monthly', Date.parse('2026-03-01T10:00')),
+    '2026-03-31T09:00'
+  )
+  const t0 = performance.now()
+  const nextDaily = nextRepeatOccurrence('2020-01-01T08:30', 'daily', Date.parse('2026-12-27T09:00'))
+  assert.equal(nextDaily, '2026-12-28T08:30')
+  assert.ok(performance.now() - t0 < 20)
+})
+
+test('v4.1.1 sync note tie-breaker is commutative, handles missing items, and caps tombstones', () => {
+  const ts = '2026-12-26T10:00:00.000Z'
+  const a = { notes: [{ id: 1, uid: 'n1', text: '买牛奶', when: '2026-12-28T09:00', updatedAt: ts }], spaces: [] }
+  const b = { notes: [{ id: 2, uid: 'n1', text: '买燕麦奶', when: '2026-12-28T09:00', updatedAt: ts }], spaces: [] }
+  const ab = mergeSyncStates(a, b).state
+  const ba = mergeSyncStates(b, a).state
+  assert.equal(ab.notes[0].text, ba.notes[0].text)
+
+  const big = {}
+  for (let i = 0; i < 15; i++) big[`u-${i}`] = `2026-12-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`
+  const capped = mergeTombstoneMap(big, {}, Infinity, 5)
+  assert.equal(Object.keys(capped).length, 5)
+  assert.ok('u-14' in capped && !('u-0' in capped))
+})
+
+test('v4.1.1 family share re-import updates shared notes via LWW without touching private notes', () => {
+  const local = {
+    version: 3,
+    next: 2,
+    items: [],
+    spaces: [],
+    notes: [
+      { id: 10, uid: 'shared-1', text: '旧内容', done: false, visibility: 'family', updatedAt: '2026-12-25T10:00:00.000Z', link: 0 },
+      { id: 11, uid: 'priv-1', text: '我的私密备忘', done: false, visibility: 'private', updatedAt: '2026-12-25T10:00:00.000Z', link: 0 }
+    ]
+  }
+  const bundle = {
+    format: 'mythings-family-share',
+    version: 1,
+    sharedBy: '家人',
+    items: [],
+    spaces: [],
+    notes: [
+      { id: 1, uid: 'shared-1', text: '已更新内容', done: true, visibility: 'family', updatedAt: '2026-12-26T10:00:00.000Z', link: 0 },
+      { id: 2, uid: 'priv-1', text: '试图覆盖私密', done: true, visibility: 'family', updatedAt: '2026-12-26T12:00:00.000Z', link: 0 },
+      { id: 3, uid: 'dup-new', text: '新共享1', done: false, visibility: 'family', updatedAt: '2026-12-26T12:00:00.000Z', link: 0 },
+      { id: 4, uid: 'dup-new', text: '新共享重复', done: false, visibility: 'family', updatedAt: '2026-12-26T12:00:00.000Z', link: 0 }
+    ]
+  }
+  const { state: merged } = mergeFamilyBundleIntoState(local, bundle)
+  assert.equal(merged.notes.find(n => n.uid === 'shared-1').text, '已更新内容')
+  assert.equal(merged.notes.find(n => n.uid === 'shared-1').done, true)
+  assert.equal(merged.notes.find(n => n.uid === 'priv-1').text, '我的私密备忘')
+  assert.equal(merged.notes.filter(n => n.uid === 'dup-new').length, 1)
+})
+
+test('v4.1.1 Web notifications notify expired items & overdue one-shot notes once without daily re-nagging', () => {
+  const store = new Map()
+  const fired = []
+  const orig = {
+    window: global.window,
+    location: global.location,
+    Notification: global.Notification,
+    localStorage: global.localStorage
+  }
+  global.window = {}
+  global.location = { protocol: 'http:' }
+  global.Notification = function (title, opts) { fired.push({ title, body: opts?.body || '' }) }
+  global.Notification.permission = 'granted'
+  global.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v))
+  }
+  try {
+    const s = {
+      notificationsEnabled: true,
+      reminderTime: '00:00',
+      dueThreshold: 30,
+      items: [{ id: 1, uid: 'exp-1', name: '过期感冒药', loc: '药箱', cat: '药品', status: 'normal', end: '2020-01-01' }],
+      notes: [{ id: 2, uid: 'note-1', text: '旧待办', when: '2020-01-01T09:00', done: false, repeat: 'none', link: 0 }]
+    }
+    assert.equal(checkAndDispatchNotifications(s), 2)
+    // Simulate next day by changing stored `day` in localStorage
+    const raw = JSON.parse(store.get('mythings-notified-v1'))
+    raw.day = '1999-12-31'
+    store.set('mythings-notified-v1', JSON.stringify(raw))
+    // On the next day, already-expired item & overdue one-shot note must NOT re-fire!
+    assert.equal(checkAndDispatchNotifications(s), 0)
+    assert.equal(fired.length, 2)
+  } finally {
+    Object.assign(global, orig)
+  }
+})
+
+test('card combos support single / mixed / groups display modes and unique membership', () => {
+  const s = seedState()
+  const byUid = new Map(s.items.map(it => [it.uid, it]))
+  assert.equal(resolveComboMembers(s.groups[0], byUid).length, 3)
+
+  const single = buildCollectionDisplayEntries(s.items, s.groups, 'single')
+  assert.equal(single.entries.length, 8)
+  assert.ok(single.entries.every(e => e.type === 'item'))
+
+  const mixed = buildCollectionDisplayEntries(s.items, s.groups, 'mixed')
+  assert.equal(mixed.entries.filter(e => e.type === 'combo').length, 1)
+  assert.equal(mixed.entries.filter(e => e.type === 'item').length, 5)
+  assert.equal(mixed.entries.length, 6)
+
+  const groupsOnly = buildCollectionDisplayEntries(s.items, s.groups, 'groups')
+  assert.equal(groupsOnly.entries.length, 1)
+  assert.equal(groupsOnly.ungroupedItems.length, 5)
+
+  // Moving item-1 into a second group removes it from the first group cleanly
+  const twoGroups = [...s.groups, { id: 'grp-2', name: '出差', itemUids: ['item-2', 'item-4'], updatedAt: '2026-12-26T00:00:00.000Z' }]
+  const reassigned = assignItemToGroup(twoGroups, 'item-1', 'grp-2', '2026-12-27T00:00:00.000Z')
+  assert.equal(reassigned.find(g => g.id === 'grp-demo-edc').itemUids.includes('item-1'), false)
+  assert.equal(reassigned.find(g => g.id === 'grp-2').itemUids.includes('item-1'), true)
+})
+
+test('card combos sync commutatively with tombstones and remap cleanly on backup merge', () => {
+  const baseItems = [
+    { id: 1, uid: 'u1', name: '耳机', loc: '书桌', updatedAt: '2026-12-20T00:00:00.000Z' },
+    { id: 2, uid: 'u2', name: '相机', loc: '书桌', updatedAt: '2026-12-20T00:00:00.000Z' }
+  ]
+  const a = {
+    items: baseItems,
+    notes: [],
+    spaces: [],
+    groups: [{ id: 'g1', name: '出差套组', itemUids: ['u1', 'u2'], updatedAt: '2026-12-25T10:00:00.000Z' }],
+    tombstones: { items: {}, notes: {}, spaces: {}, groups: {} }
+  }
+  const b = {
+    items: baseItems,
+    notes: [],
+    spaces: [],
+    groups: [],
+    tombstones: { items: {}, notes: {}, spaces: {}, groups: { g1: '2026-12-26T10:00:00.000Z' } }
+  }
+  const ab = mergeSyncStates(a, b).state
+  const ba = mergeSyncStates(b, a).state
+  assert.equal(ab.groups.length, 0)
+  assert.equal(ba.groups.length, 0)
+
+  const mergedCopy = mergeBackupRecords(
+    { ...a, next: 3, categories: ['数码'] },
+    { ...a, categories: ['数码'] }
+  ).state
+  assert.equal(mergedCopy.groups.length, 2)
+  assert.notEqual(mergedCopy.groups[0].id, mergedCopy.groups[1].id)
+  assert.notEqual(mergedCopy.groups[0].itemUids[0], mergedCopy.groups[1].itemUids[0])
+})
+
+test('suggestComboName derives clean names by category, room, or fallback with deduplication', () => {
+  assert.equal(
+    suggestComboName({ name: '耳机', cat: '数码', loc: '卧室 · 床头柜' }, { name: '相机', cat: '数码', loc: '书房' }),
+    '数码顺子'
+  )
+  assert.equal(
+    suggestComboName({ name: '耳机', cat: '数码', loc: '卧室 · 床头柜' }, { name: '香薰', cat: '日用', loc: '卧室 · 梳妆台' }),
+    '卧室顺子'
+  )
+  assert.equal(
+    suggestComboName({ name: '耳机', cat: '数码', loc: '书房' }, { name: '相机', cat: '数码', loc: '书房' }, new Set(['数码顺子'])),
+    '数码顺子 2'
+  )
 })

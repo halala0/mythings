@@ -5,10 +5,24 @@ import {
   triggerDownload
 } from './src/backup'
 import { openBatchCaptureModal } from './src/components/batchCapture'
+import {
+  assignItemToGroup,
+  buildCollectionDisplayEntries,
+  openComboEditorModal,
+  openComboFanModal,
+  renderComboStackCard,
+  resolveComboMembers
+} from './src/components/combos'
+import {
+  bindComboStageSwipes,
+  bindDeckSwipe,
+  bindGridCardDragMerge,
+  suggestComboName
+} from './src/components/gestures'
 import { openItemFinderModal } from './src/components/finder'
 import { openItemEditorModal } from './src/components/itemEditor'
 import { openQuickAddModal } from './src/components/quickAdd'
-import { computeRestockList, openRestockModal } from './src/components/restock'
+import { openRestockModal } from './src/components/restock'
 import { buildStateIndexes, installGlobalErrorBoundary } from './src/core/perf'
 import {
   loadAndMigrateState,
@@ -20,12 +34,15 @@ import {
 } from './src/db'
 import {
   hapticTap,
+  isNativeCapacitor,
   registerNativeBackButton,
   registerPwaServiceWorker
 } from './src/native'
 import { QUICK_NL_PROMPTS, answerInventoryQuery, isNaturalLanguageQuery } from './src/nlsearch'
-import { checkAndDispatchNotifications, syncAllNotifications } from './src/notify'
+import { syncAllNotifications } from './src/notify'
 import { openNoteEditorModal, renderNotesPage } from './src/pages/notes'
+import { homeHeader, homeOverview, promptButtons } from './src/pages/home'
+import { symbol } from './src/components/symbols'
 import { renderRemindersPage } from './src/pages/reminders'
 import { openAnnualReportModal } from './src/report'
 import { openSettingsModal } from './src/settings'
@@ -42,16 +59,13 @@ import {
   advanceRepeatDateTime,
   date,
   days,
-  due,
   esc,
   getEffectiveExpiry,
   getEffectiveStatus,
-  getRepeatMeta,
   getSpacePath,
-  icon,
-  timeGreeting
+  icon
 } from './src/utils'
-import { bindShine, itemImageSrc, itemTheme, openCardViewer, renderArt } from './src/viewer'
+import { bindShine, itemTheme, openCardViewer, renderArt } from './src/viewer'
 import { isVoiceSupported, startVoiceSearch } from './src/voice'
 
 const $ = q => document.querySelector(q)
@@ -82,9 +96,13 @@ let locFilter = '全部位置'
 let locMenuOpen = false
 let sortBy = 'recent'
 let galleryView = 'grid' // 'grid' | 'deck' | 'timeline'
+let galleryGroupMode = 'mixed' // 'single' | 'mixed' | 'groups'
 let deckIndex = 0
 let visibleLimit = PAGE_CHUNK
+const groupActiveIndex = new Map()
 let query = ''
+let showHomeFavorites = false
+let promptIndex = 2
 let noteQuery = ''
 let noteOnlyTodo = false
 let batchMode = false
@@ -99,11 +117,22 @@ function updateStateRef(next) {
   indexes = buildStateIndexes(next)
 }
 
+function hideToast() {
+  pendingUndo = null
+  toastEl.replaceChildren()
+  if (toastEl.parentNode !== document.body) document.body.append(toastEl)
+}
+
 function toast(message, undoAction = null) {
   clearTimeout(toastTimer)
   pendingUndo = undoAction
   toastEl.replaceChildren()
-  if (!message) return
+  if (!message) {
+    hideToast()
+    return
+  }
+  const host = modal.open ? modal : document.body
+  if (toastEl.parentNode !== host) host.append(toastEl)
   const span = document.createElement('span')
   span.textContent = message
   toastEl.append(span)
@@ -112,22 +141,16 @@ function toast(message, undoAction = null) {
     btn.type = 'button'
     btn.className = 'undoBtn'
     btn.textContent = '撤销'
-    btn.onclick = async () => {
+    btn.onclick = async e => {
+      e.stopPropagation()
       const fn = pendingUndo
-      pendingUndo = null
       clearTimeout(toastTimer)
-      toastEl.replaceChildren()
+      hideToast()
       if (fn) await fn()
     }
     toastEl.append(btn)
   }
-  toastTimer = setTimeout(
-    () => {
-      pendingUndo = null
-      toastEl.replaceChildren()
-    },
-    undoAction ? 6500 : 2800
-  )
+  toastTimer = setTimeout(hideToast, undoAction ? 6500 : 2800)
 }
 
 function findItem(id) {
@@ -141,13 +164,21 @@ function getAllLocations() {
 }
 
 function openModal(title, html) {
+  if (toastEl.parentNode === modal) document.body.append(toastEl)
+  if (modal.open && (modal.classList.contains('viewer') || modal.classList.contains('comboViewer'))) {
+    modal.onclose?.()
+  }
   modal.onclose = null
-  modal.classList.remove('viewer')
+  modal.classList.remove('viewer', 'comboViewer')
   modal.innerHTML = `<div class="row between"><h2>${esc(title)}</h2><button aria-label="关闭" id="close">${icon(7)}</button></div>${html}`
   $('#close').onclick = () => modal.close()
-  modal.showModal()
+  if (!modal.open) modal.showModal()
   modal.scrollTop = 0
 }
+
+modal.addEventListener('close', () => {
+  if (toastEl.parentNode === modal) document.body.append(toastEl)
+})
 
 modal.addEventListener('click', e => {
   if (e.target === modal) modal.close()
@@ -158,11 +189,12 @@ async function commitMutate(mutator, message = '', options = {}) {
     added = false,
     mediaChanges = null,
     spaceMediaChange = null,
+    allowStatusHistoryOverride = false,
     keepModal = false,
     undoAction = null
   } = options
   try {
-    updateStateRef(await mutateState(mutator, { mediaChanges, spaceMediaChange }))
+    updateStateRef(await mutateState(mutator, { mediaChanges, spaceMediaChange, allowStatusHistoryOverride }))
     if (!keepModal && modal.open) modal.close()
     render()
     if (added) playArriveAnimation()
@@ -238,23 +270,28 @@ function applyTheme() {
   document.documentElement.dataset.theme = resolved
   const btn = $('#themeBtn')
   if (btn) {
-    btn.textContent = resolved === 'dark' ? '☀️' : '🌙'
+    btn.innerHTML = symbol(resolved === 'dark' ? 'sun' : 'moon')
     btn.title = resolved === 'dark' ? '切换浅色模式' : '切换深色模式'
+    btn.setAttribute('aria-label', btn.title)
   }
 }
 
 colorSchemeDark.addEventListener('change', () => applyTheme())
 
-function cardHtml(a) {
+function cardHtml(a, position = 0) {
   const checked = selectedIds.has(a.id)
   const isBatch = batchMode && page === 0
+  const combo = page === 0 && !isBatch && galleryGroupMode === 'single' ? indexes.groupByItemUid.get(a.uid) : null
   return `<article class="card ${a.finish || 'prism'} ${isBatch && checked ? 'picked' : ''}" style="${itemTheme(a)}">
     <div class="face">
       <button class="open" data-show="${a.id}">
-        <div class="serial"><b>✦</b> #${String(a.id).padStart(4, '0')}</div>
-        ${renderArt(a, { preferFull: false, dueThreshold: state.dueThreshold })}
-        <div class="name">${esc(a.name)}</div>
-        <span class="loc">${icon(6)}${esc(a.loc)}</span>
+        <div class="serial">${symbol('sparkle')} #${String(a.id).padStart(4, '0')}</div>
+        ${renderArt(a, { eager: position < 4, dueThreshold: state.dueThreshold })}
+        <div class="cardLabel">
+          <div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
+          <span class="loc" title="${esc(a.loc)}">${icon(6)}${esc(a.loc)}</span>
+          ${combo ? `<span class="cardGroupTag">顺子 · ${esc(combo.name)}</span>` : ''}
+        </div>
       </button>
       ${
         isBatch
@@ -322,12 +359,49 @@ function renderMigrationBanner() {
 }
 
 function renderHomeDashboard(soon) {
-  const todoNotes = state.notes
-    .filter(n => !n.done)
-    .sort((a, b) => (a.when || 'z').localeCompare(b.when || 'z'))
-  const specialItems = state.items.filter(i => i.status === 'lent' || i.status === 'lost')
-  const restock = computeRestockList(state)
-  const attentionCount = soon.length + todoNotes.length + specialItems.length
+  $('main > section').innerHTML = homeHeader(query, promptIndex)
+  const input = $('#homeSearchInput')
+  const refresh = () => {
+    query = input.value
+    $('#resetSearch').hidden = !query
+    renderHomeContent(soon)
+  }
+  input.oninput = e => { if (!e.isComposing) refresh() }
+  input.oncompositionend = refresh
+  input.onkeydown = e => {
+    if (e.isComposing) return
+    if (e.key === 'Enter' && query.trim()) {
+      e.preventDefault()
+      $('#nlFindFirst')?.click()
+    }
+  }
+  $('#resetSearch').onclick = () => {
+    input.value = ''
+    refresh()
+    input.focus()
+  }
+  bindVoiceButton($('#homeVoiceBtn'), text => {
+    if (!input.isConnected) return
+    input.value = text
+    refresh()
+  })
+  $('.nlPrompts').onclick = e => {
+    const btn = e.target.closest('button')
+    if (!btn) return
+    if (btn.id === 'nextPrompt') {
+      promptIndex = (promptIndex + 2) % QUICK_NL_PROMPTS.length
+      $('.nlPrompts').innerHTML = promptButtons(promptIndex)
+      $('#nextPrompt').focus({ preventScroll: true })
+    } else if (btn.dataset.nlPrompt) {
+      input.value = btn.dataset.nlPrompt
+      refresh()
+    }
+  }
+  renderHomeContent(soon)
+}
+
+// Keep the search input mounted during Chinese composition and voice transcription.
+function renderHomeContent(soon) {
   const q = query.trim()
   const qLower = q.toLowerCase()
 
@@ -342,19 +416,19 @@ function renderHomeDashboard(soon) {
             nl
               ? `<div class="nlAnswerCard">
                   <div class="nlHead">
-                    <span>✨ 智能查物回答</span>
+                    <span>${symbol('sparkle')} 智能查物回答</span>
                     <div class="row" style="margin:0">
-                      ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">🧭 立即寻找</button>` : ''}
+                      ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">立即寻找</button>` : ''}
                       <button type="button" class="soft slim" id="clearHomeQuery">清除</button>
                     </div>
                   </div>
                   <p class="nlText">${esc(nl.answer)}</p>
                 </div>`
               : `<div class="row between">
-                  <h3>🔍 搜索结果（${matched.length}）</h3>
+                  <h3>搜索结果（${matched.length}）</h3>
                   <div class="row" style="margin:0">
-                    ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">🧭 寻找首个结果</button>` : ''}
-                    <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
+                    ${matched[0] ? `<button type="button" class="primary slim" id="nlFindFirst">寻找首件</button>` : ''}
+                    <button type="button" class="soft slim" id="goGallerySearch">筛选结果</button>
                   </div>
                 </div>`
           }
@@ -387,199 +461,18 @@ function renderHomeDashboard(soon) {
       })()
     : ''
 
-  const recentCards = state.items.slice(0, 4)
-  const topSpaces = (state.spaces || []).filter(s => !s.parentId).slice(0, 6)
-
-  $('section').innerHTML = `
-    <div class="homeHero">
-      <div class="homeHeroTop">
-        <div>
-          <h2>${timeGreeting()} 👋</h2>
-          <p class="heroSub">${
-            attentionCount
-              ? `今天有 <b>${attentionCount}</b> 件事情需要关注`
-              : '一切井井有条，今天没有紧急提醒'
-          }</p>
-        </div>
-        <div class="search homeSearch">
-          ${icon(4)}
-          <input type="search" id="homeSearchInput" placeholder="搜物品，或直接问：耳机在哪？哪些化妆品下个月过期？" value="${esc(query)}">
-          <button type="button" class="voiceBtn" id="homeVoiceBtn" aria-label="语音搜索" title="语音搜索">🎙️</button>
-        </div>
-      </div>
-      ${
-        !q
-          ? `<div class="quickActionRow">
-              <button type="button" class="primary slim" id="homeQuickAdd">⚡ 5 秒快速记录</button>
-              <button type="button" class="soft slim" id="homeBatchCapture">📷 连续拍照批量入库</button>
-              <button type="button" class="soft slim" id="homeRestockBtn">🛒 补货清单${
-                restock.needCount ? ` (${restock.needCount})` : ''
-              }</button>
-              <button type="button" class="soft slim" id="homeReportBtn">📊 年度报告</button>
-            </div>
-            <div class="nlPrompts">
-              ${QUICK_NL_PROMPTS.map(
-                prompt => `<button type="button" class="promptChip" data-nl-prompt="${esc(prompt)}">${esc(prompt)}</button>`
-              ).join('')}
-            </div>`
-          : ''
-      }
-    </div>
-
-    ${searchResultsHtml}
-
-    <div class="statGrid">
-      <button type="button" class="statCard" data-page="0">
-        <span class="statNum">${state.items.length}</span>
-        <span class="statLabel">全部物品</span>
-      </button>
-      <button type="button" class="statCard warn" data-page="1">
-        <span class="statNum">${soon.length}</span>
-        <span class="statLabel">即将过期</span>
-      </button>
-      <button type="button" class="statCard accent" data-page="2">
-        <span class="statNum">${todoNotes.length}</span>
-        <span class="statLabel">待办事项</span>
-      </button>
-    </div>
-
-    ${
-      !q
-        ? `<div class="homeBlock">
-            <div class="row between">
-              <h3>✦ 最近收藏</h3>
-              <button type="button" class="soft slim" data-page="0">查看全部收藏册 →</button>
-            </div>
-            ${
-              recentCards.length
-                ? `<div class="grid">${recentCards.map(cardHtml).join('')}</div>`
-                : '<p class="hint">还没有收藏物品，点击右上角「添加物品」制作第一张闪卡吧。</p>'
-            }
-          </div>`
-        : ''
-    }
-
-    <div class="homeColumns">
-      <div class="homeBlock">
-        <div class="row between">
-          <h3>⏳ 即将过期</h3>
-          <button type="button" class="soft slim" data-page="1">全部 (${soon.length})</button>
-        </div>
-        ${
-          soon.length
-            ? soon
-                .slice(0, 4)
-                .map(
-                  ({ item: a, exp }) => `<div class="entry compact">
-                    <button data-show="${a.id}">
-                      <img loading="lazy" decoding="async" src="${itemImageSrc(a)}">
-                      <span>${esc(a.name)}<small>${esc(a.loc)} · ${
-                    exp.source === 'pao' ? '开封到期 ' : ''
-                  }${exp.date}</small></span>
-                    </button>
-                    <span class="danger">${due(exp.date)}</span>
-                  </div>`
-                )
-                .join('')
-            : '<p class="hint">暂无临期或过期物品</p>'
-        }
-      </div>
-
-      <div class="homeBlock">
-        <div class="row between">
-          <h3>📝 待办备忘</h3>
-          <button type="button" class="soft slim" data-page="2">全部 (${todoNotes.length})</button>
-        </div>
-        ${
-          todoNotes.length
-            ? todoNotes
-                .slice(0, 4)
-                .map(n => {
-                  const rep = getRepeatMeta(n.repeat)
-                  return `<div class="entry compact">
-                    <button data-note="${n.id}">
-                      <span>○ ${esc(n.text)}${
-                        rep.key !== 'none' ? `<em class="repeatBadge">🔁 ${rep.label}</em>` : ''
-                      }<small>${n.when ? esc(n.when.replace('T', ' ')) : '无计划时间'}</small></span>
-                    </button>
-                    <button class="soft slim" data-toggle="${n.id}">完成</button>
-                  </div>`
-                })
-                .join('')
-            : '<p class="hint">没有待办备忘，生活轻松自在</p>'
-        }
-      </div>
-    </div>
-
-    ${
-      specialItems.length
-        ? `<div class="homeBlock">
-            <h3>📌 状态关注（借出 / 找不到）</h3>
-            <div class="subSpaceChips">
-              ${specialItems
-                .map(
-                  it => `<button type="button" class="spaceChip" data-show="${it.id}">
-                    <span>${it.status === 'lent' ? '🟡' : '❓'}</span>
-                    <b>${esc(it.name)}</b>
-                    <small>${
-                      it.status === 'lent'
-                        ? it.lentTo
-                          ? `借给 ${esc(it.lentTo)}`
-                          : '已借出'
-                        : '找不到'
-                    }</small>
-                  </button>`
-                )
-                .join('')}
-            </div>
-          </div>`
-        : ''
-    }
-
-    <div class="homeBlock">
-      <div class="row between">
-        <h3>🏠 我的空间</h3>
-        <div class="row wrapRow" style="margin:0">
-          <button type="button" class="primary slim" id="enterRoom3dHome">🧊 3D 虚拟房间</button>
-          <button type="button" class="soft slim" data-page="spaces">空间管理 →</button>
-        </div>
-      </div>
-      <div class="subSpaceChips">
-        ${topSpaces
-          .map(
-            s => `<button type="button" class="spaceChip" data-jump-space="${esc(s.id)}">
-              <span>${esc(s.icon)}</span>
-              <b>${esc(s.name)}</b>
-            </button>`
-          )
-          .join('')}
-      </div>
-    </div>`
-
+  $('#homeContent').innerHTML = q ? searchResultsHtml : homeOverview(state, soon, showHomeFavorites, cardHtml)
   bindAllCards()
-
-  const homeSearch = $('#homeSearchInput')
-  homeSearch.oninput = e => {
-    query = e.target.value
-    renderHomeDashboard(soon)
-    const restored = $('#homeSearchInput')
-    if (restored) {
-      restored.focus()
-      restored.setSelectionRange(query.length, query.length)
+  document.querySelectorAll('[data-shelf]').forEach(btn => {
+    btn.onclick = () => {
+      showHomeFavorites = btn.dataset.shelf === 'favorites'
+      renderHomeContent(soon)
+      $('[data-shelf][aria-pressed=true]').focus({ preventScroll: true })
     }
-  }
-  bindVoiceButton($('#homeVoiceBtn'), text => {
-    query = text
-    renderHomeDashboard(soon)
   })
-
-  const clearHomeQuery = $('#clearHomeQuery')
-  if (clearHomeQuery) {
-    clearHomeQuery.onclick = () => {
-      query = ''
-      renderHomeDashboard(soon)
-    }
-  }
+  if ($('#firstQuickAdd')) $('#firstQuickAdd').onclick = openQuickAdd
+  if ($('#homeNewNote')) $('#homeNewNote').onclick = () => openNoteModal({}, true)
+  if ($('#clearHomeQuery')) $('#clearHomeQuery').onclick = () => $('#resetSearch').click()
   const findFirstBtn = $('#nlFindFirst')
   if (findFirstBtn) {
     findFirstBtn.onclick = () => {
@@ -599,15 +492,10 @@ function renderHomeDashboard(soon) {
     reportBtn.onclick = () => openAnnualReportModal({ modal, getState: () => state, openModal, toast })
   }
 
-  document.querySelectorAll('[data-nl-prompt]').forEach(btn => {
-    btn.onclick = () => {
-      query = btn.dataset.nlPrompt
-      renderHomeDashboard(soon)
-    }
-  })
   const goGallery = $('#goGallerySearch')
   if (goGallery) {
     goGallery.onclick = () => {
+      resetGalleryFilters()
       page = 0
       render()
     }
@@ -628,6 +516,15 @@ function renderHomeDashboard(soon) {
       render()
     }
   }
+}
+
+function resetGalleryFilters() {
+  filter = '全部'
+  statusFilter = '全部状态'
+  scopeFilter = '全部范围'
+  locFilter = '全部位置'
+  visibleLimit = PAGE_CHUNK
+  deckIndex = 0
 }
 
 function renderGrid() {
@@ -697,6 +594,16 @@ function renderGrid() {
         <button type="button" class="${galleryView === 'deck' ? 'on' : ''}" data-view="deck">卡堆</button>
         <button type="button" class="${galleryView === 'timeline' ? 'on' : ''}" data-view="timeline">时间轴</button>
       </div>
+      ${
+        galleryView === 'grid'
+          ? `<div class="viewSwitch groupModeSwitch" role="group" aria-label="单卡与组合显示模式">
+              <button type="button" class="${galleryGroupMode === 'single' ? 'on' : ''}" data-group-mode="single">单卡</button>
+              <button type="button" class="${galleryGroupMode === 'mixed' ? 'on' : ''}" data-group-mode="mixed">混合</button>
+              <button type="button" class="${galleryGroupMode === 'groups' ? 'on' : ''}" data-group-mode="groups">组合</button>
+            </div>
+            <button type="button" class="soft slim" id="newComboBtn">＋ 新建组合</button>`
+          : ''
+      }
       <button type="button" class="soft slim ${batchMode ? 'on' : ''}" id="toggleBatch">${
         batchMode ? '完成批量' : '批量管理'
       }</button>
@@ -708,6 +615,7 @@ function renderGrid() {
             <button type="button" class="soft slim" id="batchAll">${
               selectedIds.size === list.length && list.length ? '取消全选' : '全选当前'
             }</button>
+            <button type="button" class="primary slim" id="batchCombo" ${selectedIds.size >= 2 ? '' : 'disabled'}>组合为顺子</button>
             <button type="button" class="soft slim" id="batchMove" ${selectedIds.size ? '' : 'disabled'}>批量改位置</button>
             <button type="button" class="soft slim" id="batchCat" ${selectedIds.size ? '' : 'disabled'}>批量改分类</button>
             <button type="button" class="soft slim danger" id="batchDel" ${selectedIds.size ? '' : 'disabled'}>批量删除</button>
@@ -724,7 +632,7 @@ function renderGrid() {
         <div class="albumTitle">${esc(album.title)}</div>
         <div class="albumSub">${esc(album.subtitle)}</div>
       </div>
-      <button type="button" class="albumPill" id="openAlbumSettings">🏆 成就 ${ach.unlockedCount}/${ach.totalCount} · 自定义封面</button>
+      <button type="button" class="albumPill" id="openAlbumSettings">${symbol('sparkle')} 成就 ${ach.unlockedCount}/${ach.totalCount} · 自定义封面</button>
     </div>`
 
   let bodyHtml = ''
@@ -770,15 +678,60 @@ function renderGrid() {
         )
         .join('')}
     </div>`
-  } else {
+  } else if (batchMode || galleryGroupMode === 'single') {
     const slice = list.slice(0, visibleLimit)
     bodyHtml =
       '<div class="grid">' +
-      slice.map(cardHtml).join('') +
+      slice.map((item, idx) => cardHtml(item, idx)).join('') +
       '</div>' +
       (list.length > visibleLimit
         ? `<div class="loadMoreWrap"><button type="button" class="soft" id="loadMoreCards">加载更多（已显示 ${slice.length} / ${list.length} 件）</button></div>`
         : '')
+  } else {
+    const { entries, ungroupedItems } = buildCollectionDisplayEntries(list, state.groups || [], galleryGroupMode)
+    const slice = entries.slice(0, visibleLimit)
+    const gridCards = slice
+      .map((entry, idx) =>
+        entry.type === 'combo'
+          ? renderComboStackCard(entry.group, entry.items, groupActiveIndex.get(entry.group.id) || 0, {
+              dueThreshold: state.dueThreshold
+            })
+          : cardHtml(entry.item, idx)
+      )
+      .join('')
+
+    const emptyGroupsBox =
+      galleryGroupMode === 'groups' && !entries.length
+        ? `<div class="comboEmptyBox">
+            <p>当前筛选下还没有闪卡组合。把相关物品（如相机+耳机+手表）叠成顺子，查阅和携带都更顺手。</p>
+            <button type="button" class="primary slim" id="emptyNewCombo">＋ 创建第一个顺子组合</button>
+          </div>`
+        : ''
+
+    const ungroupedSection =
+      galleryGroupMode === 'groups' && ungroupedItems.length
+        ? `<details class="ungroupedDrawer">
+            <summary>未编入组合的单卡（${ungroupedItems.length} 件）</summary>
+            <div class="grid" style="margin-top:14px">${ungroupedItems
+              .slice(0, visibleLimit)
+              .map((item, idx) => cardHtml(item, idx))
+              .join('')}</div>
+          </details>`
+        : ''
+
+    const gestureHint =
+      list.length >= 2 && (galleryGroupMode === 'mixed' || galleryGroupMode === 'groups')
+        ? '<p class="gestureTip">长按或拖动卡片叠到另一张上可直接合成顺子 · 左右滑动顺子原地挑卡</p>'
+        : ''
+
+    bodyHtml =
+      gestureHint +
+      emptyGroupsBox +
+      (gridCards ? `<div class="grid ${galleryGroupMode === 'groups' ? 'comboGrid' : ''}">${gridCards}</div>` : '') +
+      (entries.length > visibleLimit
+        ? `<div class="loadMoreWrap"><button type="button" class="soft" id="loadMoreCards">加载更多（已显示 ${slice.length} / ${entries.length} 项）</button></div>`
+        : '') +
+      ungroupedSection
   }
 
   $('section').innerHTML = albumBanner + toolbar + bodyHtml
@@ -794,17 +747,6 @@ function renderGrid() {
     }
   }
 
-  document.querySelectorAll('.viewSwitch [data-view]').forEach(btn => {
-    btn.onclick = () => {
-      galleryView = btn.dataset.view
-      if (galleryView !== 'grid') {
-        batchMode = false
-        selectedIds.clear()
-      }
-      renderGrid()
-    }
-  })
-
   if (galleryView === 'deck' && list.length) {
     const goNext = () => {
       deckIndex = (deckIndex + 1) % list.length
@@ -816,16 +758,87 @@ function renderGrid() {
     }
     $('#deckNext').onclick = goNext
     $('#deckPrev').onclick = goPrev
-    const stage = $('#deckStage')
-    let swipeX = null
-    stage.onpointerdown = e => (swipeX = e.clientX)
-    stage.onpointerup = e => {
-      if (swipeX === null) return
-      const dx = e.clientX - swipeX
-      swipeX = null
-      if (dx < -45) goNext()
-      else if (dx > 45) goPrev()
-    }
+    bindDeckSwipe($('#deckStage'), { onPrev: goPrev, onNext: goNext })
+  }
+
+  if (galleryView === 'grid' && !batchMode) {
+    bindComboStageSwipes($('section'), {
+      onStep: (gid, delta) => {
+        const group = indexes.groupsById.get(gid)
+        const members = resolveComboMembers(group, indexes.itemsByUid)
+        if (!members.length) return
+        const cur = groupActiveIndex.get(gid) || 0
+        groupActiveIndex.set(gid, ((cur + delta) % members.length + members.length) % members.length)
+        renderGrid()
+      }
+    })
+    bindGridCardDragMerge($('section'), {
+      enabled: galleryGroupMode === 'mixed' || galleryGroupMode === 'single',
+      onMergeCards: async (sourceId, targetId) => {
+        const src = findItem(sourceId)
+        const dst = findItem(targetId)
+        if (!src || !dst || src.id === dst.id) return
+        const srcUid = src.uid || `item-${src.id}`
+        const dstUid = dst.uid || `item-${dst.id}`
+        const existingNames = new Set((state.groups || []).map(g => g.name))
+        const comboName = suggestComboName(dst, src, existingNames)
+        const newGroupId = `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+        const prevGroups = (state.groups || []).map(g => ({ ...g, itemUids: [...g.itemUids] }))
+        const nowIso = new Date().toISOString()
+        if (galleryGroupMode === 'single') galleryGroupMode = 'mixed'
+        groupActiveIndex.set(newGroupId, 0)
+        await commitMutate(
+          latest => {
+            const stripped = (latest.groups || [])
+              .map(g => ({
+                ...g,
+                itemUids: (g.itemUids || []).filter(u => u !== srcUid && u !== dstUid),
+                updatedAt: nowIso
+              }))
+              .filter(g => g.itemUids.length > 0)
+            return {
+              ...latest,
+              groups: [
+                { id: newGroupId, name: comboName, desc: '', itemUids: [dstUid, srcUid], updatedAt: nowIso },
+                ...stripped
+              ]
+            }
+          },
+          `✦ 已合成顺子「${comboName}」`,
+          {
+            undoAction: () =>
+              commitMutate(
+                latest => ({ ...latest, groups: prevGroups }),
+                '已撤销合牌'
+              )
+          }
+        )
+      },
+      onAddToCombo: async (sourceId, targetGroupId) => {
+        const src = findItem(sourceId)
+        const targetGroup = indexes.groupsById.get(targetGroupId)
+        if (!src || !targetGroup) return
+        const srcUid = src.uid || `item-${src.id}`
+        if ((targetGroup.itemUids || []).includes(srcUid)) return
+        const prevGroups = (state.groups || []).map(g => ({ ...g, itemUids: [...g.itemUids] }))
+        const nowIso = new Date().toISOString()
+        groupActiveIndex.set(targetGroupId, (targetGroup.itemUids || []).length)
+        await commitMutate(
+          latest => ({
+            ...latest,
+            groups: assignItemToGroup(latest.groups || [], srcUid, targetGroupId, nowIso)
+          }),
+          `✦ 「${src.name}」已加入顺子「${targetGroup.name}」`,
+          {
+            undoAction: () =>
+              commitMutate(
+                latest => ({ ...latest, groups: prevGroups }),
+                '已撤销移入组合'
+              )
+          }
+        )
+      }
+    })
   }
 
   $('#locFilterBtn').onclick = ev => {
@@ -862,11 +875,25 @@ function renderGrid() {
     renderGrid()
   }
 
+  const newComboBtn = $('#newComboBtn')
+  if (newComboBtn) newComboBtn.onclick = () => openComboCreator()
+  const emptyNewCombo = $('#emptyNewCombo')
+  if (emptyNewCombo) emptyNewCombo.onclick = () => openComboCreator()
+
   if (batchMode) {
     $('#batchAll').onclick = () => {
       if (selectedIds.size === list.length && list.length) selectedIds.clear()
       else list.forEach(a => selectedIds.add(a.id))
       renderGrid()
+    }
+    $('#batchCombo').onclick = () => {
+      const uids = [...selectedIds]
+        .map(id => findItem(id))
+        .filter(Boolean)
+        .map(it => it.uid || `item-${it.id}`)
+      batchMode = false
+      selectedIds.clear()
+      openComboCreator(uids)
     }
     $('#batchMove').onclick = () => openBatchMoveModal()
     $('#batchCat').onclick = () => openBatchCatModal()
@@ -915,7 +942,6 @@ function openBatchMoveModal() {
 
 function openBatchCatModal() {
   const targetIds = new Set(selectedIds)
-  const now = new Date().toISOString()
   openModal(
     `批量修改分类（${targetIds.size} 件）`,
     `<form id="batchForm">
@@ -928,6 +954,7 @@ function openBatchCatModal() {
   $('#batchForm').onsubmit = async e => {
     e.preventDefault()
     const cat = e.target.cat.value
+    const now = new Date().toISOString()
     batchMode = false
     selectedIds.clear()
     await commitMutate(
@@ -984,7 +1011,7 @@ function render() {
   $('nav').innerHTML = NAV_TABS.map(t => {
     const isActive = String(page) === t.id
     const badge = t.id === '1' && soon.length ? `<small>${soon.length}</small>` : ''
-    return `<button class="${isActive ? 'on' : ''}" data-page="${t.id}">${icon(t.iconIndex)}<span>${t.label}</span>${badge}</button>`
+    return `<button ${isActive ? 'aria-current="page"' : ''} class="${isActive ? 'on' : ''}" data-page="${t.id}">${icon(t.iconIndex)}<span>${t.label}</span>${badge}</button>`
   }).join('')
 
   const addLabel = page === 2 ? '新建备忘' : page === 'spaces' ? '新建空间' : '添加物品'
@@ -994,22 +1021,23 @@ function render() {
     page === 'home'
       ? ''
       : page === 0
-      ? `<h1>我的收藏<small>${items.length} 件物品</small></h1>`
+      ? `<h1>收藏册<small>${items.length} 件物品</small></h1>`
       : page === 'spaces'
       ? `<h1>空间管理<small>${(state.spaces || []).length} 个空间</small></h1>`
       : page === 1
       ? `<h1>到期提醒<small>${threshold} 天内及已过期</small></h1>`
       : `<h1>备忘录<small>${notes.filter(n => !n.done).length} 项待办</small></h1>`
 
+  main.dataset.page = String(page)
   main.innerHTML = `
-    ${renderMigrationBanner()}
+    ${page === 'home' ? '' : renderMigrationBanner()}
     ${
       headerTitle
         ? `<div class="title">
             ${headerTitle}
             ${
               page === 0
-                ? `<div class="search">${icon(4)}<input type="search" placeholder="搜索物品、位置、分类或备注" value="${esc(query)}"><button type="button" class="voiceBtn" id="galleryVoiceBtn" aria-label="语音搜索" title="语音搜索">🎙️</button></div>`
+                ? `<div class="search">${icon(4)}<input type="search" placeholder="搜索物品、位置、分类或备注" value="${esc(query)}"><button type="button" class="voiceBtn" id="galleryVoiceBtn" aria-label="语音搜索" title="语音搜索">${symbol('mic')}</button></div>`
                 : ''
             }
           </div>`
@@ -1017,12 +1045,13 @@ function render() {
     }
     ${
       page === 1 || page === 2
-        ? '<p class="hint">提醒仅在应用内显示，可在「数据与设置」中导出 .ics 日历</p>'
+        ? '<p class="pageHint">可在「数据与设置」开启系统提醒或导出日历</p>'
         : ''
     }
     <section></section>
+    ${page === 'home' ? renderMigrationBanner() : ''}
     <footer>
-      <span>本地离线存储</span>
+      <span>${state.privacyMode === 'cloud' ? '本地优先 · 云端扩展已启' : '🔒 纯本地隐私存储'}</span>
       <button type="button" id="openSettings">${icon(8)}数据与设置</button>
       ${items.some(a => a.demo) ? '<button type="button" id="clear">清除示例物品</button>' : ''}
     </footer>`
@@ -1100,6 +1129,11 @@ async function removeItems(predicate, { skipConfirm = false } = {}) {
   const bundles = new Map()
   for (const item of targets) bundles.set(item.id, await snapshotItemBundle(item.id))
   const targetIds = new Set(targets.map(t => t.id))
+  const targetUids = new Set(targets.map(t => t.uid || `item-${t.id}`))
+  const removedPins = new Map(state.spaces.map(sp => [sp.id, (sp.pins || []).filter(pin => targetIds.has(pin.itemId))]))
+  const removedGroups = (state.groups || [])
+    .filter(g => (g.itemUids || []).some(u => targetUids.has(u)))
+    .map(g => ({ ...g, itemUids: [...(g.itemUids || [])] }))
   const noteLinkMap = new Map()
   for (const n of state.notes) {
     if (targetIds.has(n.link)) noteLinkMap.set(n.id, n.link)
@@ -1112,12 +1146,13 @@ async function removeItems(predicate, { skipConfirm = false } = {}) {
     latest => ({
       ...latest,
       items: latest.items.filter(a => !targetIds.has(a.id)),
-      notes: latest.notes.map(n => (targetIds.has(n.link) ? { ...n, link: 0 } : n))
+      notes: latest.notes.map(n => (targetIds.has(n.link) ? { ...n, link: 0, updatedAt: new Date().toISOString() } : n))
     }),
     `已删除 ${targets.length} 件物品`,
     {
       undoAction: async () => {
-        updateStateRef(await restoreItemsWithBundles(targets, noteLinkMap, bundles))
+        updateStateRef(await restoreItemsWithBundles(targets, noteLinkMap, bundles, removedPins, removedGroups))
+        syncAllNotifications(state)
         render()
         toast('已恢复删除的物品')
       }
@@ -1152,6 +1187,7 @@ function openBatchCapture() {
     toast,
     onStateUpdated: (newState, msg) => {
       updateStateRef(newState)
+      syncAllNotifications(state)
       page = 0
       filter = '全部'
       statusFilter = '全部状态'
@@ -1238,9 +1274,73 @@ function openRestock() {
   })
 }
 
-function openDetail(a) {
+function openComboCreator(preselectedUids = [], editGroup = null) {
+  openComboEditorModal(
+    {
+      modal,
+      getState: () => state,
+      openModal,
+      onCommitMutate: commitMutate,
+      toast,
+      onAfterSave: groupId => {
+        groupActiveIndex.set(groupId, 0)
+        if (galleryGroupMode === 'single') galleryGroupMode = 'mixed'
+        if (page === 0) renderGrid()
+      }
+    },
+    { editGroup, preselectedUids }
+  )
+}
+
+function openComboItem3d(groupId, members, startIdx) {
+  const len = members.length
+  if (!len) return
+  const idx = ((startIdx % len) + len) % len
+  groupActiveIndex.set(groupId, idx)
+  const target = findItem(members[idx].id) || members[idx]
+  openDetail(
+    target,
+    len > 1
+      ? {
+          index: idx,
+          total: len,
+          step: delta => openComboItem3d(groupId, members, idx + delta)
+        }
+      : null
+  )
+}
+
+function openComboModal(groupId) {
+  openComboFanModal(groupId, {
+    modal,
+    getState: () => state,
+    openModal,
+    getActiveIdx: id => groupActiveIndex.get(id) || 0,
+    setActiveIdx: (id, idx) => groupActiveIndex.set(id, idx),
+    onOpenItemInCombo: (gid, members, idx) => openComboItem3d(gid, members, idx),
+    onFindItem: item => openFinder(item),
+    onEditGroup: group => openComboCreator([], group),
+    onCommitMutate: commitMutate,
+    toast
+  })
+}
+
+function openDetail(a, customSequence = null) {
   if (!a) return
+  // Follow the visible order, including filters, search and the favorites shelf.
+  const ids = Array.from(main.querySelectorAll('.grid .open[data-show]'), el => Number(el.dataset.show))
+  const index = ids.indexOf(a.id)
+  const sequence =
+    customSequence ||
+    (index >= 0 && ids.length > 1
+      ? {
+          index,
+          total: ids.length,
+          step: delta => openDetail(findItem(ids[(index + delta + ids.length) % ids.length]))
+        }
+      : null)
   openCardViewer(a, {
+    sequence,
     modal,
     state,
     motion,
@@ -1279,7 +1379,7 @@ function openEditModal(a = {}) {
     getAllLocations,
     coarsePointer,
     openModal,
-    onSavedItem: async ({ isEdit, item, mediaChanges, wasRecognizing }) => {
+    onSavedItem: async ({ isEdit, item, mediaChanges, wasRecognizing, groupId }) => {
       if (!isEdit) {
         if (page !== 'spaces') page = 0
         filter = '全部'
@@ -1298,13 +1398,17 @@ function openEditModal(a = {}) {
         query = ''
       }
       await commitMutate(
-        latest => ({
-          ...latest,
-          next: Math.max(latest.next, item.id + 1),
-          items: isEdit
-            ? latest.items.map(x => (x.id === item.id ? item : x))
-            : [item, ...latest.items]
-        }),
+        latest => {
+          const nextGroups =
+            groupId !== undefined
+              ? assignItemToGroup(latest.groups || [], item.uid, groupId, item.updatedAt)
+              : latest.groups || []
+          if (!isEdit) {
+            item.id = mediaChanges.id = latest.next
+            return { ...latest, next: latest.next + 1, groups: nextGroups, items: [item, ...latest.items] }
+          }
+          return { ...latest, groups: nextGroups, items: latest.items.map(x => x.id === item.id ? item : x) }
+        },
         isEdit
           ? wasRecognizing
             ? '卡片已保存（识别未完成，可稍后重新识别）'
@@ -1316,7 +1420,7 @@ function openEditModal(a = {}) {
   })
 }
 
-function openNoteModal(n = {}) {
+function openNoteModal(n = {}, keepHome = false) {
   openNoteEditorModal(n, {
     modal,
     state,
@@ -1341,7 +1445,7 @@ function openNoteModal(n = {}) {
       )
     },
     onSaveNote: entry => {
-      page = 2
+      if (!keepHome) page = 2
       commitMutate(
         latest => ({
           ...latest,
@@ -1361,6 +1465,7 @@ function openSettings() {
     toast,
     onStateReplaced: (newState, msg) => {
       updateStateRef(newState)
+      syncAllNotifications(state)
       page = 'home'
       filter = '全部'
       statusFilter = '全部状态'
@@ -1393,6 +1498,17 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) syncFromOtherTabs()
 })
 
+document.addEventListener('keydown', e => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || modal.open ||
+      e.target.closest('input,select,textarea,[contenteditable]')) return
+  const input = $('main input[type=search]')
+  if (input) {
+    e.preventDefault()
+    input.focus()
+    input.select()
+  }
+})
+
 document.addEventListener('click', e => {
   if (locMenuOpen && !e.target.closest('.locWrap')) {
     locMenuOpen = false
@@ -1415,19 +1531,72 @@ document.addEventListener('click', e => {
     const currentResolved = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
     const nextTheme = currentResolved === 'dark' ? 'light' : 'dark'
     document.documentElement.dataset.theme = nextTheme
-    b.textContent = nextTheme === 'dark' ? '☀️' : '🌙'
     commitMutate(
       latest => ({ ...latest, theme: nextTheme }),
       nextTheme === 'dark' ? '已切换深色模式' : '已切换浅色模式',
       { keepModal: true }
     )
   } else if (d.page !== undefined) {
+    if (page === 'home' && d.page === '0') {
+      query = ''
+      resetGalleryFilters()
+    } else if (d.page === 'home') {
+      query = ''
+      showHomeFavorites = false
+    }
     page = d.page === 'home' || d.page === 'spaces' ? d.page : Number(d.page)
     batchMode = false
     locMenuOpen = false
     visibleLimit = PAGE_CHUNK
     selectedIds.clear()
     render()
+    window.scrollTo(0, 0)
+  } else if (d.view !== undefined) {
+    galleryView = d.view
+    if (galleryView !== 'grid') {
+      batchMode = false
+      selectedIds.clear()
+    }
+    renderGrid()
+  } else if (d.groupMode !== undefined) {
+    galleryGroupMode = d.groupMode
+    if (galleryGroupMode !== 'single') {
+      batchMode = false
+      selectedIds.clear()
+    }
+    visibleLimit = PAGE_CHUNK
+    renderGrid()
+  } else if (d.comboStep !== undefined) {
+    const gid = d.comboStep
+    const delta = Number(d.delta || 1)
+    const group = indexes.groupsById.get(gid)
+    const members = resolveComboMembers(group, indexes.itemsByUid)
+    if (members.length) {
+      const cur = groupActiveIndex.get(gid) || 0
+      groupActiveIndex.set(gid, ((cur + delta) % members.length + members.length) % members.length)
+      renderGrid()
+    }
+  } else if (d.comboPick !== undefined) {
+    groupActiveIndex.set(d.comboPick, Number(d.comboIndex || 0))
+    renderGrid()
+  } else if (d.comboLayer !== undefined) {
+    const gid = d.comboId
+    const idx = Number(d.comboLayer)
+    if (b.classList.contains('isFront')) {
+      openComboModal(gid)
+    } else {
+      groupActiveIndex.set(gid, idx)
+      renderGrid()
+    }
+  } else if (d.openCombo !== undefined) {
+    openComboModal(d.openCombo)
+  } else if (d.combo3d !== undefined) {
+    const gid = d.combo3d
+    const itemId = Number(d.itemId)
+    const group = indexes.groupsById.get(gid)
+    const members = resolveComboMembers(group, indexes.itemsByUid)
+    const idx = Math.max(0, members.findIndex(m => m.id === itemId))
+    openComboItem3d(gid, members, idx)
   } else if (d.filter !== undefined) {
     filter = d.filter
     visibleLimit = PAGE_CHUNK
@@ -1461,7 +1630,9 @@ document.addEventListener('click', e => {
     )
   } else if (d.markUsed !== undefined) {
     const id = Number(d.markUsed)
-    const prevStatus = findItem(id)?.status || 'normal'
+    const prevItem = findItem(id)
+    const prevStatus = prevItem?.status || 'normal'
+    const prevHistLen = Array.isArray(prevItem?.statusHistory) ? prevItem.statusHistory.length : 0
     commitMutate(
       latest => ({
         ...latest,
@@ -1476,9 +1647,21 @@ document.addEventListener('click', e => {
           commitMutate(
             latest => ({
               ...latest,
-              items: latest.items.map(a => (a.id === id ? { ...a, status: prevStatus } : a))
+              items: latest.items.map(a =>
+                a.id === id
+                  ? {
+                      ...a,
+                      status: prevStatus,
+                      statusHistory: Array.isArray(a.statusHistory)
+                        ? a.statusHistory.slice(0, prevHistLen)
+                        : [],
+                      updatedAt: new Date().toISOString()
+                    }
+                  : a
+              )
             }),
-            '已撤销状态修改'
+            '已撤销状态修改',
+            { allowStatusHistoryOverride: true }
           )
       }
     )
@@ -1504,7 +1687,13 @@ document.addEventListener('click', e => {
                   ...latest,
                   items: latest.items.map(a =>
                     a.id === id
-                      ? { ...a, status: 'lent', lentTo: prev.lentTo, returnBy: prev.returnBy }
+                      ? {
+                          ...a,
+                          status: 'lent',
+                          lentTo: prev.lentTo,
+                          returnBy: prev.returnBy,
+                          updatedAt: new Date().toISOString()
+                        }
                       : a
                   )
                 }),
@@ -1514,18 +1703,21 @@ document.addEventListener('click', e => {
       }
     )
   } else if (d.note !== undefined) {
-    openNoteModal(state.notes.find(n => n.id === Number(d.note)))
+    openNoteModal(state.notes.find(n => n.id === Number(d.note)), Boolean(b.closest('.homeRail')))
   } else if (d.toggle !== undefined) {
     const id = Number(d.toggle)
     const target = state.notes.find(n => n.id === id)
     if (target && !target.done && target.repeat && target.repeat !== 'none') {
       const nextWhen = advanceRepeatDateTime(target.when, target.repeat)
       const nextId = Date.now() + Math.floor(Math.random() * 1000) + 1
+      const nextUid = `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+      const nowIso = new Date().toISOString()
       const nextNote = {
         ...target,
         id: nextId,
-        uid: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-        updatedAt: new Date().toISOString(),
+        uid: nextUid,
+        spawnedNoteUid: '',
+        updatedAt: nowIso,
         done: false,
         when: nextWhen
       }
@@ -1535,7 +1727,7 @@ document.addEventListener('click', e => {
           notes: [
             nextNote,
             ...latest.notes.map(n =>
-              n.id === id ? { ...n, done: true, updatedAt: new Date().toISOString() } : n
+              n.id === id ? { ...n, done: true, spawnedNoteUid: nextUid, updatedAt: nowIso } : n
             )
           ]
         }),
@@ -1547,12 +1739,32 @@ document.addEventListener('click', e => {
               latest => ({
                 ...latest,
                 notes: latest.notes
-                  .filter(n => n.id !== nextId)
-                  .map(n => (n.id === id ? { ...n, done: false } : n))
+                  .filter(n => n.id !== nextId && n.uid !== nextUid)
+                  .map(n =>
+                    n.id === id
+                      ? { ...n, done: false, spawnedNoteUid: '', updatedAt: new Date().toISOString() }
+                      : n
+                  )
               }),
               '已撤销本次完成'
             )
         }
+      )
+    } else if (target && target.done && target.spawnedNoteUid) {
+      const spawnedUid = target.spawnedNoteUid
+      commitMutate(
+        latest => ({
+          ...latest,
+          notes: latest.notes
+            .filter(n => !(n.uid === spawnedUid && !n.done))
+            .map(n =>
+              n.id === id
+                ? { ...n, done: false, spawnedNoteUid: '', updatedAt: new Date().toISOString() }
+                : n
+            )
+        }),
+        '已撤销本次完成并移除自动生成的下次备忘',
+        { keepModal: true }
       )
     } else {
       commitMutate(
@@ -1586,8 +1798,8 @@ setInterval(() => {
   if (date() !== today) {
     today = date()
     render()
-  }
-  checkAndDispatchNotifications(state)
+    syncAllNotifications(state)
+  } else if (state.notificationsEnabled && !isNativeCapacitor()) syncAllNotifications(state)
 }, 30000)
 
 loadAndMigrateState()

@@ -1,12 +1,10 @@
 import { sanitizeAiConfigForBackup } from './cloudai'
 import { sanitizeSyncConfigForBackup } from './sync'
 import {
-  broadcastSync,
+  commitSnapshot,
   getMediaKey,
   getRawRecord,
-  hydrateMediaUrls,
   normalizeState,
-  openDatabase,
   replaceEntireDatabase
 } from './db'
 import {
@@ -17,7 +15,8 @@ import {
   date,
   defaultSpaces,
   getEffectiveExpiry,
-  getRepeatMeta
+  getRepeatMeta,
+  remapPins
 } from './utils'
 
 const SUPPORTED_BACKUP_VERSIONS = new Set([1, 2, 3])
@@ -54,7 +53,9 @@ function validateImageDataUrl(value, label) {
   return blob
 }
 
-export async function buildBackupPayload(state, { includeMeshes = false } = {}) {
+export async function buildBackupPayload(state, { includeMeshes = false, pendingMedia = new Map() } = {}) {
+  // Read the same media overlay that will be committed after a successful PUT.
+  const read = key => pendingMedia.has(key) ? pendingMedia.get(key) : getRawRecord(key)
   const media = {}
   const spaceMedia = {}
   let mediaCount = 0
@@ -63,28 +64,28 @@ export async function buildBackupPayload(state, { includeMeshes = false } = {}) 
   for (const item of state.items) {
     const entry = {}
     if (item.hasPhoto) {
-      const photo = await getRawRecord(getMediaKey('photo', item.id))
+      const photo = await read(getMediaKey('photo', item.id))
       if (photo instanceof Blob) {
         entry.photo = await blobToDataUrl(photo)
         mediaCount++
       }
     }
     if (item.hasCut) {
-      const cut = await getRawRecord(getMediaKey('cut', item.id))
+      const cut = await read(getMediaKey('cut', item.id))
       if (cut instanceof Blob) {
         entry.cut = await blobToDataUrl(cut)
         mediaCount++
       }
     }
     if (item.hasExtra) {
-      const extra = await getRawRecord(getMediaKey('extra', item.id))
+      const extra = await read(getMediaKey('extra', item.id))
       if (extra instanceof Blob) {
         entry.extra = await blobToDataUrl(extra)
         mediaCount++
       }
     }
     if (includeMeshes) {
-      const mesh = await getRawRecord(getMediaKey('mesh', item.id))
+      const mesh = await read(getMediaKey('mesh', item.id))
       if (mesh instanceof ArrayBuffer) {
         entry.mesh = arrayBufferToBase64(mesh)
         meshCount++
@@ -95,7 +96,7 @@ export async function buildBackupPayload(state, { includeMeshes = false } = {}) 
 
   for (const sp of state.spaces || []) {
     if (!sp.hasPhoto) continue
-    const photo = await getRawRecord(getMediaKey('space-photo', sp.id))
+    const photo = await read(getMediaKey('space-photo', sp.id))
     if (photo instanceof Blob) {
       spaceMedia[String(sp.id)] = await blobToDataUrl(photo)
       mediaCount++
@@ -182,6 +183,18 @@ export function validateBackupData(parsed) {
       })
     : null
 
+  if (parsed.state.groups !== undefined && !Array.isArray(parsed.state.groups)) {
+    throw Error('备份中 groups 字段格式无效')
+  }
+  const groups = Array.isArray(parsed.state.groups)
+    ? parsed.state.groups.map((g, idx) => {
+        if (!g || typeof g !== 'object' || !g.id || typeof g.name !== 'string') {
+          throw Error(`备份数据不完整：第 ${idx + 1} 个组合格式错误`)
+        }
+        return { ...g, itemUids: Array.isArray(g.itemUids) ? [...g.itemUids] : [] }
+      })
+    : []
+
   if (parsed.meta && typeof parsed.meta === 'object') {
     if (typeof parsed.meta.itemCount === 'number' && parsed.meta.itemCount !== items.length) {
       throw Error(`备份完整性校验失败：声明 ${parsed.meta.itemCount} 件物品，实际为 ${items.length} 件`)
@@ -234,7 +247,10 @@ export function validateBackupData(parsed) {
     items,
     notes,
     spaces,
+    groups,
     family: parsed.state.family || null,
+    defaultShared: parsed.state.defaultShared === true,
+    reminderTime: parsed.state.reminderTime,
     tombstones: parsed.state.tombstones || { items: {}, notes: {} },
     categories,
     dueThreshold: Number(parsed.state.dueThreshold) || 30,
@@ -271,12 +287,24 @@ export function mergeBackupRecords(currentState, incoming) {
 
   const idMap = new Map()
   const newItems = []
+  const usedUids = new Set(currentState.items.map(it => it.uid || `item-${it.id}`))
+  const noteUids = new Set(currentState.notes.map(n => n.uid || `note-${n.id}`))
+  // Merge imports append a copy. A second copy must not collapse into the original on sync.
+  const unique = (set, original, id) => {
+    let uid = original
+    while (set.has(uid)) uid += `-copy-${id}`
+    set.add(uid)
+    return uid
+  }
   for (const item of incoming.items) {
     const newId = nextId++
     idMap.set(item.id, newId)
-    newItems.push({ ...item, id: newId, demo: false })
+    newItems.push({ ...item, uid: unique(usedUids, item.uid || `item-${item.id}`, newId), id: newId, demo: false })
   }
 
+  const sourceIds = new Map(incoming.items.map(it => [it.id, it.uid || `item-${it.id}`]))
+  const targetIds = new Map([...sourceIds].map(([id, uid]) => [uid, idMap.get(id)]))
+  const copiedUids = new Map(newItems.map(it => [it.id, it.uid]))
   const existingNoteIds = new Set(currentState.notes.map(n => n.id))
   let noteSeed = Date.now()
   const newNotes = incoming.notes.map(n => {
@@ -286,6 +314,7 @@ export function mergeBackupRecords(currentState, incoming) {
     return {
       ...n,
       id,
+      uid: unique(noteUids, n.uid || `note-${n.id}`, id),
       link: n.link && idMap.has(n.link) ? idMap.get(n.link) : 0
     }
   })
@@ -296,13 +325,37 @@ export function mergeBackupRecords(currentState, incoming) {
   const addedSpaceIds = []
   for (const sp of incoming.spaces || []) {
     if (!existingSpaceIds.has(sp.id)) {
-      mergedSpaces.push({ ...sp })
+      const copy = remapPins(sp, sourceIds, targetIds)
+      for (const pin of copy.pins) if (pin.itemId) pin.itemUid = copiedUids.get(pin.itemId)
+      mergedSpaces.push(copy)
       existingSpaceIds.add(sp.id)
       addedSpaceIds.push(sp.id)
     }
   }
 
   const categories = [...new Set([...currentState.categories, ...incoming.categories])]
+  const oldUidToNewUid = new Map()
+  for (const oldItem of incoming.items) {
+    const newId = idMap.get(oldItem.id)
+    const oldUid = oldItem.uid || `item-${oldItem.id}`
+    const newUid = copiedUids.get(newId)
+    if (oldUid && newUid) oldUidToNewUid.set(oldUid, newUid)
+  }
+  const existingGroupIds = new Set((currentState.groups || []).map(g => g.id))
+  const mergedGroups = [...(currentState.groups || [])]
+  for (const g of incoming.groups || []) {
+    const remappedUids = (g.itemUids || []).map(u => oldUidToNewUid.get(u)).filter(Boolean)
+    if (!remappedUids.length) continue
+    let gid = String(g.id)
+    while (existingGroupIds.has(gid)) gid = `${gid}-copy-${nextId++}`
+    existingGroupIds.add(gid)
+    mergedGroups.push({
+      ...g,
+      id: gid,
+      itemUids: remappedUids,
+      updatedAt: g.updatedAt || new Date().toISOString()
+    })
+  }
   return {
     state: {
       ...currentState,
@@ -310,6 +363,7 @@ export function mergeBackupRecords(currentState, incoming) {
       next: nextId,
       categories,
       spaces: mergedSpaces,
+      groups: mergedGroups,
       items: [...newItems, ...currentState.items],
       notes: [...newNotes, ...currentState.notes]
     },
@@ -356,9 +410,14 @@ export async function applyValidatedBackup(currentState, incoming, mode = 'merge
     const nextState = {
       version: 3,
       next: maxId + 1,
+      tombstones: incoming.tombstones,
+      family: incoming.family,
+      defaultShared: incoming.defaultShared,
+      reminderTime: incoming.reminderTime,
       categories: incoming.categories,
       dueThreshold: incoming.dueThreshold,
       spaces: incoming.spaces || defaultSpaces(),
+      groups: incoming.groups || [],
       items: incoming.items,
       notes: incoming.notes
     }
@@ -386,18 +445,9 @@ export async function applyValidatedBackup(currentState, incoming, mode = 'merge
   }
 
   const finalState = normalizeState({ ...mergedState, rev: (baseState.rev || 1) + 1 })
-  const database = await openDatabase()
-  const tx = database.transaction('data', 'readwrite')
-  const store = tx.objectStore('data')
-  for (const [key, value] of mediaEntries) store.put(value, key)
-  store.put(finalState, 1)
-  await new Promise((resolve, reject) => {
-    tx.oncomplete = resolve
-    tx.onabort = () => reject(tx.error || Error('导入失败，存储空间可能不足'))
-    tx.onerror = () => reject(tx.error || Error('导入失败'))
-  })
-  await hydrateMediaUrls(finalState.items, finalState.spaces)
-  broadcastSync(finalState.rev)
+  if (!await commitSnapshot(baseState.rev || 1, finalState, mediaEntries)) {
+    throw Error('本地数据已更新，请重新合并备份')
+  }
   return {
     state: finalState,
     importedItems: incoming.items.length,

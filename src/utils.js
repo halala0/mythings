@@ -14,18 +14,18 @@ export const PRESET_NAMES = [
 export const PRESET_CAT_INDEX = [0, 1, 0, 0, 0, 2, 2, 3]
 
 export const COLORS = [
-  'cabffc b7d8ff',
-  'ffc7dc ffdbc4',
-  'afd7ff 9ce7e6',
-  'd1c2fc f3ccf2',
-  'ffd395 ffcbad',
-  'fae5ac f9d9d3',
-  'aae2d3 bce9bc',
-  'bdcafb ddd4ff'
+  'e8eff9 f6f9fc',
+  'eef1f6 f9fafc',
+  'dce9f8 f0f6fd',
+  'e4eaf3 f4f6fa',
+  'dfebf7 f2f7fc',
+  'ebeff4 f8f9fb',
+  'e2e8f0 f2f5f9',
+  'e4eefb f5f9fe'
 ]
 
 export const FINISH_KEYS = ['prism', 'ice', 'rose', 'gold']
-export const FINISH_NAMES = ['虹彩', '冰晶', '玫瑰', '黑金']
+export const FINISH_NAMES = ['霜白', '晴蓝', '液银', '曜黑']
 
 export const ITEM_STATUSES = [
   { key: 'normal', label: '正常', badge: '🟢', desc: '正在使用或存放' },
@@ -98,6 +98,52 @@ export function advanceRepeatDateTime(whenStr, repeatKey, fallbackBaseDate = dat
   else if (repeatKey === 'monthly') nextDate = addMonthsIso(baseDate, 1)
   else if (repeatKey === 'yearly') nextDate = addMonthsIso(baseDate, 12)
   return nextDate ? nextDate + timePart : ''
+}
+
+/**
+ * Computes the first repeating occurrence strictly after `afterMs` directly from
+ * the original anchor date in O(1) steps without month-end day drift (e.g. Jan 31 -> Feb 28 -> Mar 31).
+ */
+export function nextRepeatOccurrence(anchorWhen, repeatKey, afterMs) {
+  if (!anchorWhen || !repeatKey || repeatKey === 'none') return anchorWhen || ''
+  const anchorMs = Date.parse(anchorWhen)
+  if (!Number.isFinite(anchorMs) || anchorMs > afterMs) return anchorWhen
+
+  const hasTime = typeof anchorWhen === 'string' && anchorWhen.includes('T')
+  const baseDate =
+    typeof anchorWhen === 'string' && /^\d{4}-\d{2}-\d{2}/.test(anchorWhen)
+      ? anchorWhen.slice(0, 10)
+      : ''
+  if (!baseDate) return anchorWhen
+  const timePart = hasTime ? anchorWhen.slice(10) : 'T09:00'
+
+  if (repeatKey === 'daily' || repeatKey === 'weekly') {
+    const stepDays = repeatKey === 'daily' ? 1 : 7
+    const diffDays = Math.floor((afterMs - anchorMs) / 86400000)
+    let steps = Math.max(1, Math.floor(diffDays / stepDays) - 1)
+    let cand = addDaysIso(baseDate, steps * stepDays) + timePart
+    while (Date.parse(cand) <= afterMs && steps < 1e7) {
+      steps++
+      cand = addDaysIso(baseDate, steps * stepDays) + timePart
+    }
+    return cand
+  }
+
+  if (repeatKey === 'monthly' || repeatKey === 'yearly') {
+    const stepMonths = repeatKey === 'monthly' ? 1 : 12
+    const [ay, am] = baseDate.split('-').map(Number)
+    const afterDate = new Date(afterMs)
+    const monthsDiff = (afterDate.getFullYear() - ay) * 12 + (afterDate.getMonth() + 1 - am)
+    let steps = Math.max(1, Math.floor(monthsDiff / stepMonths) - 1)
+    let cand = addMonthsIso(baseDate, steps * stepMonths) + timePart
+    while (Date.parse(cand) <= afterMs && steps < 1e5) {
+      steps++
+      cand = addMonthsIso(baseDate, steps * stepMonths) + timePart
+    }
+    return cand
+  }
+
+  return anchorWhen
 }
 
 export function getItemThreshold(item, globalThreshold = 30) {
@@ -306,9 +352,19 @@ export function seedState() {
     categories: [...DEFAULT_CATS],
     dueThreshold: 30,
     spaces: defaultSpaces(),
+    groups: [
+      {
+        id: 'grp-demo-edc',
+        name: '随身数码顺子',
+        desc: '耳机 · 相机 · 手表',
+        itemUids: ['item-1', 'item-3', 'item-5'],
+        updatedAt: '2026-01-01T00:00:00.000Z'
+      }
+    ],
     notes: [],
     items: PRESET_NAMES.map((name, k) => ({
       id: k + 1,
+      uid: `item-${k + 1}`,
       k,
       name,
       cat: DEFAULT_CATS[PRESET_CAT_INDEX[k]],
@@ -328,7 +384,7 @@ export function seedState() {
       qty: 1,
       price: '',
       memo: '',
-      finish: 'prism',
+      finish: ['gold', 'prism', 'ice', 'rose', 'ice', 'rose', 'gold', 'prism'][k] || 'prism',
       hasPhoto: false,
       hasCut: false,
       hasExtra: false,
@@ -397,4 +453,19 @@ export async function createThumbnailBlob(source, maxDim = 420, quality = 0.85) 
   } finally {
     bitmap?.close()
   }
+}
+
+// Resolve old numeric pins on the source device before applying a new local id.
+export function remapPins(space, sourceItems, targetItems) {
+  const pins = []
+  for (const pin of space.pins || []) {
+    if (!pin.itemId && !pin.itemUid) {
+      pins.push(pin)
+      continue
+    }
+    const uid = pin.itemUid || sourceItems.get(Number(pin.itemId))
+    const itemId = uid && targetItems.get(uid)
+    if (itemId) pins.push({ ...pin, itemId, itemUid: uid })
+  }
+  return { ...space, pins }
 }

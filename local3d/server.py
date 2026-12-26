@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import atexit
+import hashlib
 import datetime
 import json
 import mimetypes
@@ -19,6 +20,7 @@ HOST = os.environ.get('MYTHINGS_BIND', '127.0.0.1')
 PORT = int(os.environ.get('MYTHINGS_PORT', '47831'))
 TOKEN = secrets.token_hex(32)
 SYNC_KEY = os.environ.get('MYTHINGS_SYNC_KEY', '').strip()
+sync_lock = threading.Lock()
 SYNC_FILE = ROOT / 'sync-snapshot.json'
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_SYNC_BYTES = 50 * 1024 * 1024
@@ -32,13 +34,11 @@ ALLOWED_ORIGINS = {
 BLOCKED_PREFIXES = (
     '.git',
     'node_modules',
-    'local3d/deps',
-    'local3d/TripoSR-main',
-    'local3d/tsr',
+    'local3d',
     '__pycache__',
 )
 
-BLOCKED_SUFFIXES = ('.ckpt', '.zip', '.log', '.part', '.py', '.cmd', '.cjs')
+BLOCKED_SUFFIXES = ('.ckpt', '.zip', '.log', '.old', '.tmp', '.part', '.py', '.cmd', '.cjs')
 
 busy = threading.Lock()
 state_lock = threading.Lock()
@@ -109,6 +109,10 @@ def cleanup_session():
         pass
 
 
+def snapshot_etag(data):
+    return '"' + hashlib.sha256(data).hexdigest() + '"'
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
@@ -124,11 +128,36 @@ class Handler(BaseHTTPRequestHandler):
             return origin
         return None
 
+    def _is_loopback_client(self):
+        client_ip = (self.client_address[0] if self.client_address else '') or ''
+        return client_ip in ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+
+    def _is_loopback_host(self):
+        host = self.headers.get('Host', '')
+        return host in (f'127.0.0.1:{PORT}', f'localhost:{PORT}')
+
+    def _session_js_allowed(self):
+        if not self._is_loopback_client() or not self._is_loopback_host():
+            return False
+        fetch_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+        if fetch_site and fetch_site not in ('same-origin', 'none'):
+            return False
+        referer = (self.headers.get('Referer') or '').strip()
+        if referer and not (
+            referer.startswith(f'http://127.0.0.1:{PORT}/')
+            or referer.startswith(f'http://localhost:{PORT}/')
+        ):
+            return False
+        origin = self.headers.get('Origin')
+        if origin is not None and origin not in (f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'):
+            return False
+        return True
+
     def _host_allowed(self):
         host = self.headers.get('Host', '')
         if HOST == '0.0.0.0' and host.endswith(f':{PORT}'):
             return True
-        return host in (f'127.0.0.1:{PORT}', f'localhost:{PORT}')
+        return self._is_loopback_host()
 
     def _api_origin_allowed(self):
         origin = self.headers.get('Origin')
@@ -151,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin is not None:
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
-        self.send_header('Access-Control-Allow-Headers', 'X-Mythings, Authorization, Content-Type')
+        self.send_header('Access-Control-Allow-Headers', 'X-Mythings, Authorization, Content-Type, If-Match, If-None-Match')
+        self.send_header('Access-Control-Expose-Headers', 'ETag')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
         self.send_header('Access-Control-Allow-Private-Network', 'true')
         self.send_header('Cache-Control', 'no-store')
@@ -186,13 +216,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
 
         path = urlparse(self.path).path
+        if path == '/local3d/session.js':
+            if not self._session_js_allowed():
+                return self.reply(403)
+            body = f'window.localModelKey="{TOKEN}"\n'.encode('utf-8')
+            return self.reply(
+                200,
+                body,
+                'text/javascript; charset=utf-8',
+                {
+                    'Cross-Origin-Resource-Policy': 'same-origin',
+                    'X-Content-Type-Options': 'nosniff',
+                },
+            )
+
         if path == '/sync/snapshot':
             if not self._api_origin_allowed() or not self._has_sync_auth():
                 return self.reply(403)
-            if not SYNC_FILE.is_file():
-                return self.reply(404, b'', 'application/json; charset=utf-8')
             try:
-                return self.reply(200, SYNC_FILE.read_bytes(), 'application/json; charset=utf-8')
+                with sync_lock:
+                    if not SYNC_FILE.is_file():
+                        return self.reply(404, b'', 'application/json; charset=utf-8')
+                    data = SYNC_FILE.read_bytes()
+                return self.reply(200, data, 'application/json; charset=utf-8', {'ETag': snapshot_etag(data)})
             except OSError:
                 return self.reply(500)
 
@@ -246,12 +292,29 @@ class Handler(BaseHTTPRequestHandler):
             parsed = json.loads(raw.decode('utf-8'))
             if not isinstance(parsed, dict) or parsed.get('format') != 'mythings-backup':
                 return self.reply(400)
-            tmp = SYNC_FILE.with_suffix('.tmp')
-            tmp.write_bytes(raw)
-            tmp.replace(SYNC_FILE)
-            return self.reply_json(200, {'ok': True, 'bytes': len(raw)})
-        except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return self.reply(400)
+
+        try:
+            with sync_lock:
+                expected = self.headers.get('If-Match')
+                if self.headers.get('If-None-Match') == '*' and SYNC_FILE.exists():
+                    return self.reply(412)
+                if expected and (not SYNC_FILE.exists() or snapshot_etag(SYNC_FILE.read_bytes()) != expected):
+                    return self.reply(412)
+                tmp = SYNC_FILE.with_suffix('.tmp')
+                tmp.write_bytes(raw)
+                for attempt in range(5):
+                    try:
+                        tmp.replace(SYNC_FILE)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.02 * (attempt + 1))
+            return self.reply_json(200, {'ok': True, 'bytes': len(raw)})
+        except OSError:
+            return self.reply(500)
 
     def do_POST(self):
         path = urlparse(self.path).path

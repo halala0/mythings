@@ -1,13 +1,19 @@
+import { esc } from '../utils'
+
 /**
  * O(1) indexed state lookups and global runtime crash recovery boundary.
  */
 export function buildStateIndexes(state) {
   const itemsById = new Map()
+  const itemsByUid = new Map()
   const notesByItemId = new Map()
   const spacesById = new Map()
+  const groupByItemUid = new Map()
+  const groupsById = new Map()
 
   for (const it of state?.items || []) {
     itemsById.set(it.id, it)
+    if (it.uid) itemsByUid.set(it.uid, it)
   }
   for (const n of state?.notes || []) {
     if (!n.link) continue
@@ -21,8 +27,14 @@ export function buildStateIndexes(state) {
   for (const sp of state?.spaces || []) {
     spacesById.set(sp.id, sp)
   }
+  for (const g of state?.groups || []) {
+    groupsById.set(g.id, g)
+    for (const uid of g.itemUids || []) {
+      groupByItemUid.set(uid, g)
+    }
+  }
 
-  return { itemsById, notesByItemId, spacesById }
+  return { itemsById, itemsByUid, notesByItemId, spacesById, groupByItemUid, groupsById }
 }
 
 export function installGlobalErrorBoundary({ onEmergencyBackup } = {}) {
@@ -37,7 +49,7 @@ export function installGlobalErrorBoundary({ onEmergencyBackup } = {}) {
     bar.className = 'crashBar'
     bar.setAttribute('role', 'alert')
     bar.innerHTML = `
-      <span>⚠️ 页面遇到意外错误（${String(message || '未知异常').slice(0, 80)}），你的本地数据仍安全保存在 IndexedDB 中。</span>
+      <span>⚠️ 页面遇到意外错误（${esc(String(message || '未知异常').slice(0, 80))}），你的本地数据仍安全保存在 IndexedDB 中。</span>
       <div class="row" style="margin:0">
         <button type="button" class="soft slim" id="crashExportBtn">导出紧急备份</button>
         <button type="button" class="primary slim" id="crashReloadBtn">刷新恢复</button>

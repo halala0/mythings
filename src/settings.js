@@ -18,7 +18,7 @@ import { DEFAULT_AI_CONFIG } from './cloudai'
 import { clearAllMeshes, getRollbackInfo, getStorageStats, restoreFromRollback } from './db'
 import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
 import {
-  buildNotificationSchedule,
+  previewNotifications,
   canInstallPwa,
   getRuntimePlatform,
   promptInstallPwa
@@ -27,8 +27,7 @@ import {
   getNotificationPermission,
   isNotificationSupported,
   requestNotificationPermission,
-  sendTestNotification,
-  syncAllNotifications
+  sendTestNotification
 } from './notify'
 import { DEFAULT_CATS, date, esc, formatBytes } from './utils'
 
@@ -44,7 +43,7 @@ export function openFamilyExportPreviewModal(ctx) {
       `<div class="settings">
         <section class="settingGroup">
           <h3>隐私保护核对</h3>
-          <label>接收成员筛选（选填）
+          <label>接收成员（全家包不含指定成员备忘）
             <select id="shareTargetMember">
               <option value="">全部家庭成员</option>
               ${members
@@ -55,6 +54,7 @@ export function openFamilyExportPreviewModal(ctx) {
                 .join('')}
             </select>
           </label>
+          <p class="scanHelp">文件包含共享物品及空间名称。成员筛选只控制导出内容，请仅发送给所选成员。</p>
           <div class="field"><span>将共享的物品</span><b>${info.sharedItems.length} 件（已自动排除 ${info.excludedPrivateItems} 件私密物品）</b></div>
           <div class="field"><span>将共享的备忘</span><b>${info.sharedNotes.length} 条（已自动排除 ${info.excludedPrivateNotes} 条私人备忘）</b></div>
           ${
@@ -92,7 +92,9 @@ export function openFamilyExportPreviewModal(ctx) {
       btn.disabled = true
       btn.textContent = '打包中…'
       try {
-        const bundle = await buildFamilyShareBundle(getState(), { targetMember })
+        if (state.rev !== getState().rev) throw Error('内容已变更，请重新预览再导出')
+        const bundle = await buildFamilyShareBundle(state, { targetMember })
+        if (state.rev !== getState().rev) throw Error('打包期间内容已变更，请重新预览再导出')
         triggerDownload(
           new Blob([JSON.stringify(bundle)], { type: 'application/json' }),
           defaultFamilyShareFilename()
@@ -175,10 +177,26 @@ export function openSettingsModal(ctx) {
   const family = state.family || { name: '我的家', activeMember: '我', members: ['我', '家人'] }
   const sharedCount = state.items.filter(i => i.shared !== false).length
   const privateCount = state.items.length - sharedCount
+  const privacyMode = state.privacyMode === 'cloud' ? 'cloud' : 'local'
 
   openModal(
     '数据与设置',
     `<div class="settings">
+      <section class="settingGroup">
+        <h3>🔒 使用与隐私模式</h3>
+        <p class="scanHelp">默认启用「纯本地隐私模式」：拍照制卡（2.5D 悬浮抠图 / 原图直出）、OCR、空间与顺子组合全部在本机离线完成，照片绝不上传云端。</p>
+        <div class="privacyModeGrid" role="group" aria-label="选择本地或云端模式">
+          <button type="button" class="privacyOption ${privacyMode === 'local' ? 'on' : ''}" data-privacy-mode="local">
+            <b>🔒 纯本地隐私（推荐）</b>
+            <small>零联网上传 · 本机 2.5D 制卡或原图直出 · 隐私完全自主</small>
+          </button>
+          <button type="button" class="privacyOption ${privacyMode === 'cloud' ? 'on' : ''}" data-privacy-mode="cloud">
+            <b>☁️ 开启云端扩展</b>
+            <small>允许按需启用下方云端 AI 增强识别与自定义同步</small>
+          </button>
+        </div>
+      </section>
+
       <section class="settingGroup">
         <h3>外观主题与收藏册封面</h3>
         <div class="row wrapRow">
@@ -239,28 +257,22 @@ export function openSettingsModal(ctx) {
       </section>
 
       <section class="settingGroup">
-        <h3>到期提醒阈值与桌面通知</h3>
-        <div class="row">
-          <label>全局提前提醒天数（单品可单独覆盖）
+        <h3>到期与归还提醒</h3>
+        <div class="row wrapRow">
+          <label>到期提前天数（单品可单独设置）
             <input type="number" id="dueDays" min="1" max="365" value="${state.dueThreshold || 30}">
           </label>
+          <label>提醒时间<input type="time" id="reminderTime" value="${state.reminderTime || '09:00'}"></label>
           <button type="button" class="soft" id="saveDueDays" style="align-self:flex-end;height:42px">保存</button>
         </div>
+        <p class="scanHelp">归还提前 3 天提醒。备忘沿用各自的提醒时间。</p>
         <label class="inlineCheck">
           <input type="checkbox" id="toggleNotify" ${state.notificationsEnabled ? 'checked' : ''} ${
             isNotificationSupported() ? '' : 'disabled'
           }>
-          开启浏览器桌面提醒通知（应用打开期间自动推送临期与到期备忘）
+          开启系统提醒（浏览器版需要保持页面运行）
         </label>
-        <p class="scanHelp" id="notifyStatus">${
-          !isNotificationSupported()
-            ? '当前以 file:// 打开，浏览器限制通知 API；通过「启动mythings.cmd」打开 127.0.0.1 后即可开启。'
-            : getNotificationPermission() === 'denied'
-            ? '浏览器已拒绝通知权限，请在地址栏左侧站点设置中手动允许。'
-            : state.notificationsEnabled && getNotificationPermission() === 'granted'
-            ? '桌面提醒已开启 ✓（关闭浏览器后暂不推送，移动端离线推送将在独立 App 版提供）'
-            : '开启后可在页面运行时弹出系统通知。'
-        }</p>
+        <p class="scanHelp" id="notifyStatus"></p>
         ${
           isNotificationSupported()
             ? '<div class="row wrapRow"><button type="button" class="soft slim" id="testNotify">发送测试通知</button></div>'
@@ -291,7 +303,8 @@ export function openSettingsModal(ctx) {
 
       <section class="settingGroup">
         <h3>☁️ 云端备份与多设备双向同步</h3>
-        <p class="scanHelp">支持 WebDAV（坚果云 / Nextcloud / 群晖 NAS）、本机局域网中枢或自定义 HTTP 端点。采用时间戳 + 删除墓碑双向合并，避免覆盖另一台设备的修改。${
+        <p class="scanHelp">同步会传输全部物品与备忘，包括私密内容。与家人分享部分内容请使用家庭共享包。</p>
+        <p class="scanHelp">支持 WebDAV（坚果云 / Nextcloud / 群晖 NAS）、本机局域网中枢或自定义 HTTP 端点。同一张卡以较新的修改为准。并发上传保护需要服务器支持版本检查。${
           sync.lastSyncAt ? `上次同步：${new Date(sync.lastSyncAt).toLocaleString('zh-CN')}` : ''
         }</p>
         <label>同步方式
@@ -326,6 +339,8 @@ export function openSettingsModal(ctx) {
       <section class="settingGroup">
         <h3>👨‍👩‍👧 家庭共享与成员管理</h3>
         <p class="scanHelp">当前共 ${sharedCount} 件家庭共享物品、${privateCount} 件个人私密物品。导出共享包会自动剔除所有私密物品，家人导入时按全局 ID 幂等合并、绝不重复。</p>
+        <label class="inlineCheck"><input type="checkbox" id="defaultShared" ${state.defaultShared ? 'checked' : ''}>新建物品默认加入家庭共享</label>
+        <p class="scanHelp">适用于快速记录、批量拍照和完整表单。已有物品的设置保持不变。</p>
         <div class="row wrapRow">
           <label>家庭名称<input id="familyNameInput" maxlength="24" value="${esc(family.name)}"></label>
           <label>当前默认归属成员
@@ -338,7 +353,7 @@ export function openSettingsModal(ctx) {
         </div>
         <div class="tagList" id="memberList"></div>
         <div class="row">
-          <input id="newMemberInput" maxlength="16" placeholder="添加家庭成员，例如 妈妈、伴侣">
+          <input id="newMemberInput" maxlength="16" placeholder="输入成员名，例如 妈妈">
           <button type="button" class="soft" id="addMemberBtn" style="flex-shrink:0">添加</button>
         </div>
         <div class="row wrapRow">
@@ -438,9 +453,11 @@ export function openSettingsModal(ctx) {
 
   modal.querySelector('#saveDueDays').onclick = async () => {
     const val = Math.min(365, Math.max(1, Math.round(Number(modal.querySelector('#dueDays').value) || 30)))
-    await onMutate(latest => ({ ...latest, dueThreshold: val }), `已设置提前 ${val} 天提醒`, {
+    const reminderTime = modal.querySelector('#reminderTime').value || '09:00'
+    await onMutate(latest => ({ ...latest, dueThreshold: val, reminderTime }), `到期提前 ${val} 天，${reminderTime} 提醒`, {
       keepModal: true
     })
+    renderSchedule()
   }
 
   const toggleNotify = modal.querySelector('#toggleNotify')
@@ -451,24 +468,33 @@ export function openSettingsModal(ctx) {
         const perm = await requestNotificationPermission()
         if (perm !== 'granted') {
           toggleNotify.checked = false
-          toast('未获得浏览器通知权限')
+          toast('未获得通知权限')
           return
         }
       }
       await onMutate(
         latest => ({ ...latest, notificationsEnabled: want }),
-        want ? '已开启提醒通知并更新计划队列' : '已关闭提醒通知',
+        want ? '已开启提醒通知' : '已关闭提醒通知',
         { keepModal: true }
       )
-      syncAllNotifications(getState())
+      renderSchedule()
     }
   }
   const scheduleList = modal.querySelector('#scheduleList')
-  if (scheduleList) {
-    const queue = buildNotificationSchedule(getState())
+  function renderSchedule() {
+    if (!scheduleList) return
+    const current = getState()
+    const permission = getNotificationPermission()
+    modal.querySelector('#notifyStatus').textContent = !isNotificationSupported()
+      ? (isFileOrigin ? '直接打开文件无法发送通知，请通过「启动mythings.cmd」运行。' : '当前设备或浏览器不支持系统通知。')
+      : permission === 'denied' ? '通知权限已关闭，请在系统或站点设置中允许通知。'
+      : !current.notificationsEnabled ? '通知未开启，仍可查看提醒计划。'
+      : permission === 'native' ? '已开启本地通知，请在提醒管理中心核对提交结果。'
+      : permission === 'granted' ? '桌面提醒已开启，请保持页面运行。' : '尚未获得浏览器通知权限。'
+    const queue = previewNotifications(current)
     const scheduled = queue.filter(e => e.scheduleState === 'scheduled')
     const deferred = queue.filter(e => e.scheduleState === 'deferred')
-    const header = `<p style="margin-bottom:6px">共 ${queue.length} 条提醒 · 已排程 <b>${scheduled.length}</b> 条${
+    const header = `<p style="margin-bottom:6px">共 ${queue.length} 条提醒 · 计划提醒 <b>${scheduled.length}</b> 条${
       deferred.length ? ` · 超系统 60 条上限顺延 <b>${deferred.length}</b> 条` : ''
     }</p>`
     scheduleList.innerHTML = queue.length
@@ -478,7 +504,7 @@ export function openSettingsModal(ctx) {
           .map(ev => {
             const tag =
               ev.scheduleState === 'scheduled'
-                ? '✓ 已排程'
+                ? '计划提醒'
                 : ev.scheduleState === 'deferred'
                 ? '⏳ 顺延'
                 : '已过点'
@@ -489,6 +515,7 @@ export function openSettingsModal(ctx) {
           .join('')
       : '暂无待触发的提醒计划。'
   }
+  renderSchedule()
   const installBtn = modal.querySelector('#installPwaBtn')
   if (installBtn) {
     installBtn.onclick = async () => {
@@ -504,11 +531,10 @@ export function openSettingsModal(ctx) {
     testNotifyBtn.onclick = async () => {
       const perm = await requestNotificationPermission()
       if (perm !== 'granted') {
-        toast('请先允许浏览器通知权限')
+        toast('请先允许通知权限')
         return
       }
-      sendTestNotification()
-      toast('已发送测试通知')
+      toast(await sendTestNotification() ? '已发送测试通知' : '测试通知发送失败')
     }
   }
 
@@ -678,6 +704,10 @@ export function openSettingsModal(ctx) {
   }
   renderMembers()
 
+  modal.querySelector('#defaultShared').onchange = e => {
+    const defaultShared = e.target.checked
+    onMutate(latest => ({ ...latest, defaultShared }), '已更新新物品共享范围', { keepModal: true })
+  }
   modal.querySelector('#familyNameInput').onchange = async e => {
     const name = e.target.value.trim() || '我的家'
     await onMutate(latest => ({ ...latest, family: { ...latest.family, name } }), '家庭名称已更新', {
@@ -728,6 +758,35 @@ export function openSettingsModal(ctx) {
     input.click()
   }
 
+  modal.querySelectorAll('[data-privacy-mode]').forEach(btn => {
+    btn.onclick = async () => {
+      const nextMode = btn.dataset.privacyMode === 'cloud' ? 'cloud' : 'local'
+      modal.querySelectorAll('[data-privacy-mode]').forEach(b =>
+        b.classList.toggle('on', b.dataset.privacyMode === nextMode)
+      )
+      await onMutate(
+        latest => ({
+          ...latest,
+          privacyMode: nextMode,
+          aiConfig:
+            nextMode === 'local'
+              ? { ...(latest.aiConfig || DEFAULT_AI_CONFIG), mode: 'local' }
+              : latest.aiConfig
+        }),
+        nextMode === 'local'
+          ? '已开启纯本地隐私模式（照片绝不上传云端）'
+          : '已启用进阶云端扩展（可在下方按需配置）',
+        { keepModal: true }
+      )
+      if (nextMode === 'local') {
+        const aiSel = modal.querySelector('#aiModeSelect')
+        const cloudBox = modal.querySelector('#cloudAiFields')
+        if (aiSel) aiSel.value = 'local'
+        if (cloudBox) cloudBox.hidden = true
+      }
+    }
+  })
+
   const aiModeSel = modal.querySelector('#aiModeSelect')
   const cloudFields = modal.querySelector('#cloudAiFields')
   aiModeSel.onchange = () => {
@@ -743,7 +802,11 @@ export function openSettingsModal(ctx) {
       return
     }
     await onMutate(
-      latest => ({ ...latest, aiConfig: { mode, endpoint, model, apiKey } }),
+      latest => ({
+        ...latest,
+        privacyMode: mode === 'cloud' ? 'cloud' : latest.privacyMode,
+        aiConfig: { mode, endpoint, model, apiKey }
+      }),
       mode === 'cloud' ? '已切换至云端增强识别模式' : '已切换至本地离线识别模式',
       { keepModal: true }
     )

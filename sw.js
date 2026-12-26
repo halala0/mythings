@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mythings-app-v4.0.0'
+const CACHE_NAME = 'mythings-app-v4.2.0'
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const CORE_ASSETS = [
   './app.js',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/collection.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './0.png',

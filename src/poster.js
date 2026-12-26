@@ -9,10 +9,10 @@ import {
 } from './utils'
 
 const FINISH_PALETTES = {
-  prism: { bg1: '#cabffc', bg2: '#b7d8ff', bg3: '#ffffff', ink: '#23233a', line: 'rgba(255,255,255,0.62)' },
-  ice: { bg1: '#fafcff', bg2: '#a4d8fc', bg3: '#bbc5ef', ink: '#1d2b44', line: 'rgba(255,255,255,0.72)' },
-  rose: { bg1: '#ffedde', bg2: '#f9afc0', bg3: '#ffdec5', ink: '#3b1f2b', line: 'rgba(255,255,255,0.65)' },
-  gold: { bg1: '#15151d', bg2: '#39343a', bg3: '#17161b', ink: '#fff0c9', line: 'rgba(244,193,116,0.5)' }
+  prism: { bg1: '#e8eff9', bg2: '#f5f8fc', bg3: '#ffffff', ink: '#1b2434', line: 'rgba(148,163,184,0.34)' },
+  ice: { bg1: '#f3f8ff', bg2: '#d4e5fb', bg3: '#c2daf8', ink: '#14253d', line: 'rgba(59,105,158,0.28)' },
+  rose: { bg1: '#f8fafc', bg2: '#e4e9f0', bg3: '#cfd8e3', ink: '#1d2430', line: 'rgba(100,116,139,0.32)' },
+  gold: { bg1: '#11151d', bg2: '#242b38', bg3: '#0f131a', ink: '#eef3fa', line: 'rgba(203,216,235,0.28)' }
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -53,8 +53,8 @@ export async function renderCardPosterBlob(item, { artSource, dueThreshold = 30 
 
   // Outer studio backdrop
   const outer = ctx.createLinearGradient(0, 0, W, H)
-  outer.addColorStop(0, finishKey === 'gold' ? '#0d0c14' : '#eceaf8')
-  outer.addColorStop(1, finishKey === 'gold' ? '#1e1b2c' : '#f7f4fb')
+  outer.addColorStop(0, finishKey === 'gold' ? '#0b0e15' : '#edf2f8')
+  outer.addColorStop(1, finishKey === 'gold' ? '#171d2a' : '#f7f9fc')
   ctx.fillStyle = outer
   ctx.fillRect(0, 0, W, H)
 
@@ -64,14 +64,25 @@ export async function renderCardPosterBlob(item, { artSource, dueThreshold = 30 
   const ch = H - pad * 2 - 48
   const rimGrad = ctx.createLinearGradient(pad, pad, pad + cw, pad + ch)
   if (finishKey === 'gold') {
-    rimGrad.addColorStop(0, '#ffd698')
-    rimGrad.addColorStop(0.5, '#996324')
-    rimGrad.addColorStop(1, '#fff0ac')
+    rimGrad.addColorStop(0, '#525b6d')
+    rimGrad.addColorStop(0.32, '#dce5f2')
+    rimGrad.addColorStop(0.65, '#353c4b')
+    rimGrad.addColorStop(1, '#c0ccde')
+  } else if (finishKey === 'ice') {
+    rimGrad.addColorStop(0, '#6d96c4')
+    rimGrad.addColorStop(0.35, '#f7fbff')
+    rimGrad.addColorStop(0.7, '#95bde5')
+    rimGrad.addColorStop(1, '#648cb8')
+  } else if (finishKey === 'rose') {
+    rimGrad.addColorStop(0, '#8e99aa')
+    rimGrad.addColorStop(0.35, '#ffffff')
+    rimGrad.addColorStop(0.7, '#bcc6d6')
+    rimGrad.addColorStop(1, '#838fa1')
   } else {
     rimGrad.addColorStop(0, '#ffffff')
-    rimGrad.addColorStop(0.3, '#b7bfef')
-    rimGrad.addColorStop(0.6, '#fbcde6')
-    rimGrad.addColorStop(1, '#9ae6ec')
+    rimGrad.addColorStop(0.32, '#d7e0ec')
+    rimGrad.addColorStop(0.68, '#f8fafd')
+    rimGrad.addColorStop(1, '#c6d2e2')
   }
   ctx.save()
   ctx.shadowColor = 'rgba(20, 16, 48, 0.22)'
@@ -100,13 +111,12 @@ export async function renderCardPosterBlob(item, { artSource, dueThreshold = 30 
   ctx.fillStyle = faceGrad
   ctx.fillRect(fx, fy, fw, fh)
 
-  // Foil diagonal sheen
+  // Foil diagonal sheen (cool brushed silver-blue luster)
   const foil = ctx.createLinearGradient(fx, fy, fx + fw, fy + fh)
-  foil.addColorStop(0.15, 'rgba(255,255,255,0)')
-  foil.addColorStop(0.38, 'rgba(255,248,187,0.34)')
-  foil.addColorStop(0.52, 'rgba(162,255,255,0.28)')
-  foil.addColorStop(0.68, 'rgba(255,186,226,0.24)')
-  foil.addColorStop(0.85, 'rgba(255,255,255,0)')
+  foil.addColorStop(0.18, 'rgba(255,255,255,0)')
+  foil.addColorStop(0.42, finishKey === 'gold' ? 'rgba(210,226,248,0.16)' : 'rgba(255,255,255,0.44)')
+  foil.addColorStop(0.54, finishKey === 'gold' ? 'rgba(255,255,255,0.22)' : 'rgba(176,208,246,0.26)')
+  foil.addColorStop(0.76, 'rgba(255,255,255,0)')
   ctx.fillStyle = foil
   ctx.fillRect(fx, fy, fw, fh)
 
@@ -159,10 +169,10 @@ export async function renderCardPosterBlob(item, { artSource, dueThreshold = 30 
   }
 
   // Sparkles
-  ctx.fillStyle = 'rgba(255,255,255,0.9)'
-  ctx.font = '40px Arial'
+  ctx.fillStyle = finishKey === 'gold' ? 'rgba(226,232,240,0.45)' : 'rgba(100,116,139,0.28)'
+  ctx.font = '30px Arial'
   ctx.fillText('✦', fx + 62, fy + 240)
-  ctx.font = '28px Arial'
+  ctx.font = '22px Arial'
   ctx.fillText('✦', fx + fw - 92, fy + 640)
 
   // Item title, location & status

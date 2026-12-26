@@ -5,7 +5,10 @@ import {
   createThumbnailBlob,
   dataUrlToBlob,
   defaultSpaces,
-  seedState
+  date,
+  getEffectiveExpiry,
+  seedState,
+  remapPins
 } from './utils'
 
 const DB_NAME = 'mythings-v1'
@@ -201,10 +204,11 @@ export function normalizeState(raw) {
           pins: Array.isArray(s.pins)
             ? s.pins.map(p => ({
                 id: String(p.id),
-                x: Math.max(0, Math.min(1, Number(p.x) || 0.5)),
-                y: Math.max(0, Math.min(1, Number(p.y) || 0.5)),
+                x: Math.max(0, Math.min(1, Number.isFinite(Number(p.x)) ? Number(p.x) : 0.5)),
+                y: Math.max(0, Math.min(1, Number.isFinite(Number(p.y)) ? Number(p.y) : 0.5)),
                 label: String(p.label || ''),
                 childSpaceId: p.childSpaceId ? String(p.childSpaceId) : '',
+                itemUid: String(p.itemUid || ''),
                 itemId: Number(p.itemId) || 0
               }))
             : []
@@ -223,6 +227,7 @@ export function normalizeState(raw) {
         lentTo: String(item.lentTo || ''),
         returnBy: String(item.returnBy || ''),
         spaceId: item.spaceId ? String(item.spaceId) : '',
+        statusHistory: Array.isArray(item.statusHistory) ? item.statusHistory : [],
         locHistory: Array.isArray(item.locHistory) ? item.locHistory.slice(-30) : [],
         qty: Number.isFinite(Number(item.qty)) && Number(item.qty) >= 0 ? Number(item.qty) : 1,
         unit: String(item.unit || ''),
@@ -249,7 +254,8 @@ export function normalizeState(raw) {
         updatedAt: String(n.updatedAt || '2026-01-01T00:00:00.000Z'),
         repeat: VALID_REPEAT_KEYS.has(n.repeat) ? n.repeat : 'none',
         visibility: ['private', 'family', 'member'].includes(n.visibility) ? n.visibility : 'private',
-        visibleTo: String(n.visibleTo || '')
+        visibleTo: String(n.visibleTo || ''),
+        spawnedNoteUid: String(n.spawnedNoteUid || '')
       }))
     : []
   const theme = raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : 'auto'
@@ -270,6 +276,7 @@ export function normalizeState(raw) {
     username: String(raw.syncConfig?.username || ''),
     password: String(raw.syncConfig?.password || ''),
     token: String(raw.syncConfig?.token || ''),
+    includeMeshes: Boolean(raw.syncConfig?.includeMeshes),
     lastSyncAt: String(raw.syncConfig?.lastSyncAt || '')
   }
   const familyMembers =
@@ -284,8 +291,33 @@ export function normalizeState(raw) {
   const tombstones = {
     items: raw.tombstones?.items && typeof raw.tombstones.items === 'object' ? { ...raw.tombstones.items } : {},
     notes: raw.tombstones?.notes && typeof raw.tombstones.notes === 'object' ? { ...raw.tombstones.notes } : {},
-    spaces: raw.tombstones?.spaces && typeof raw.tombstones.spaces === 'object' ? { ...raw.tombstones.spaces } : {}
+    spaces: raw.tombstones?.spaces && typeof raw.tombstones.spaces === 'object' ? { ...raw.tombstones.spaces } : {},
+    groups: raw.tombstones?.groups && typeof raw.tombstones.groups === 'object' ? { ...raw.tombstones.groups } : {}
   }
+  const sourceIds = new Map(items.map(it => [it.id, it.uid]))
+  const targetIds = new Map(items.map(it => [it.uid, it.id]))
+  const claimedGroupUids = new Set()
+  const groups = Array.isArray(raw.groups)
+    ? raw.groups
+        .filter(g => g && typeof g === 'object' && g.id)
+        .map(g => {
+          const itemUids = []
+          for (const rawUid of Array.isArray(g.itemUids) ? g.itemUids : []) {
+            const u = String(rawUid || '')
+            if (!u || !targetIds.has(u) || claimedGroupUids.has(u)) continue
+            claimedGroupUids.add(u)
+            itemUids.push(u)
+          }
+          return {
+            id: String(g.id),
+            name: String(g.name || '未命名组合').trim().slice(0, 30) || '未命名组合',
+            desc: String(g.desc || '').trim().slice(0, 80),
+            itemUids,
+            updatedAt: String(g.updatedAt || '2026-01-01T00:00:00.000Z')
+          }
+        })
+        .filter(g => g.itemUids.length > 0)
+    : []
   const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
   return {
     version: 3,
@@ -294,13 +326,17 @@ export function normalizeState(raw) {
     categories,
     dueThreshold,
     notificationsEnabled: Boolean(raw.notificationsEnabled),
+    privacyMode: raw.privacyMode === 'cloud' ? 'cloud' : 'local',
+    reminderTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.reminderTime) ? raw.reminderTime : '09:00',
+    defaultShared: raw.defaultShared === true,
     theme,
     album,
     aiConfig,
     syncConfig,
     family,
     tombstones,
-    spaces,
+    spaces: spaces.map(sp => remapPins(sp, sourceIds, targetIds)),
+    groups,
     items,
     notes
   }
@@ -310,7 +346,7 @@ export async function loadAndMigrateState() {
   const database = await openDatabase()
   const raw = await getRawRecord(1)
   if (!raw) {
-    const initial = seedState()
+    const initial = normalizeState(seedState())
     await putRawRecord(1, initial)
     return initial
   }
@@ -377,6 +413,7 @@ export async function reloadIfChanged(localRev) {
   if (!raw) return null
   const latest = normalizeState(raw)
   if (latest.rev <= localRev) return null
+  clearAllCachedUrls()
   await hydrateMediaUrls(latest.items, latest.spaces)
   return latest
 }
@@ -387,7 +424,7 @@ export async function reloadIfChanged(localRev) {
  * directly inside the transaction before applying the synchronous `mutator`.
  */
 export async function mutateState(mutator, options = {}) {
-  const { mediaChanges = null, spaceMediaChange = null } = options
+  const { mediaChanges = null, spaceMediaChange = null, allowStatusHistoryOverride = false } = options
   const database = await openDatabase()
 
   const result = await new Promise((resolve, reject) => {
@@ -412,6 +449,29 @@ export async function mutateState(mutator, options = {}) {
         const nextItemsById = new Map(next.items.map(x => [x.id, x]))
         const nextNoteIds = new Set(next.notes.map(n => n.id))
         const nextSpaceIds = new Set(next.spaces.map(s => s.id))
+
+        // A later stock edit must not rewrite the original purchase quantity or the year of use.
+        const previous = new Map(latest.items.map(it => [it.uid, it]))
+        const today = date()
+        for (const item of next.items) {
+          const before = previous.get(item.uid)
+          if (!before && !item.createdAt) continue // Restored legacy record
+          if (before?.createdAt) item.createdAt = before.createdAt
+          if (item.buy && item.purchaseQty == null) {
+            item.purchaseQty = before?.purchaseQty ?? (before?.buy ? before.qty : item.qty)
+          }
+          const history = allowStatusHistoryOverride && Array.isArray(item.statusHistory)
+            ? item.statusHistory
+            : Array.isArray(before?.statusHistory)
+            ? before.statusHistory
+            : item.statusHistory || []
+          item.statusHistory = history
+          if (!allowStatusHistoryOverride && item.status !== before?.status && ['used', 'archived'].includes(item.status)) {
+            item.statusHistory = [...history, {
+              date: today, status: item.status, hadExpiry: Boolean(getEffectiveExpiry(item, next.dueThreshold).date)
+            }]
+          }
+        }
 
         for (const oldItem of latest.items) {
           const updated = nextItemsById.get(oldItem.id)
@@ -442,6 +502,13 @@ export async function mutateState(mutator, options = {}) {
             removedSpaceIds.push(oldSpace.id)
             next.tombstones.spaces[oldSpace.id] = nowIso
             store.delete(getMediaKey('space-photo', oldSpace.id))
+          }
+        }
+
+        const nextGroupIds = new Set((next.groups || []).map(g => g.id))
+        for (const oldGroup of latest.groups || []) {
+          if (!nextGroupIds.has(oldGroup.id)) {
+            next.tombstones.groups[oldGroup.id] = nowIso
           }
         }
 
@@ -510,13 +577,20 @@ export async function snapshotItemBundle(id) {
   return { photo, cut, thumb, extra, mesh }
 }
 
-export async function restoreItemsWithBundles(itemsToRestore, noteLinkMap, bundles) {
+export async function restoreItemsWithBundles(
+  itemsToRestore,
+  noteLinkMap,
+  bundles,
+  removedPins = new Map(),
+  removedGroups = []
+) {
   const database = await openDatabase()
   const committed = await new Promise((resolve, reject) => {
     const tx = database.transaction(STORE, 'readwrite')
     const store = tx.objectStore(STORE)
     let nextState = null
-    tx.oncomplete = () => resolve(nextState)
+    let restoredIds = new Set()
+    tx.oncomplete = () => resolve({ nextState, restoredIds })
     tx.onabort = () => reject(tx.error || Error('Restore aborted'))
     tx.onerror = () => reject(tx.error || Error('Restore failed'))
 
@@ -524,17 +598,48 @@ export async function restoreItemsWithBundles(itemsToRestore, noteLinkMap, bundl
     readReq.onsuccess = () => {
       const latest = readReq.result ? normalizeState(readReq.result) : seedState()
       const existingIds = new Set(latest.items.map(i => i.id))
-      const restored = itemsToRestore.filter(i => !existingIds.has(i.id))
+      const existingUids = new Set(latest.items.map(i => i.uid))
+      const candidates = itemsToRestore.filter(i => !existingIds.has(i.id) && !existingUids.has(i.uid))
+      restoredIds = new Set(candidates.map(i => i.id))
+      const stamp = new Date(candidates.reduce((t, item) =>
+        Math.max(t, (Date.parse(latest.tombstones.items[item.uid]) || 0) + 1), Date.now())).toISOString()
+      const restored = candidates.map(i => ({ ...i, updatedAt: stamp }))
       const notes = latest.notes.map(n =>
-        noteLinkMap.has(n.id) && n.link === 0 ? { ...n, link: noteLinkMap.get(n.id) } : n
+        restoredIds.has(noteLinkMap.get(n.id)) && !n.link
+          ? { ...n, link: noteLinkMap.get(n.id), updatedAt: stamp } : n
       )
+      const spaces = latest.spaces.map(sp => {
+        const pins = (removedPins.get(sp.id) || []).filter(p =>
+          restoredIds.has(p.itemId) && !sp.pins.some(existing => existing.id === p.id))
+        return pins.length ? { ...sp, pins: [...sp.pins, ...pins], updatedAt: stamp } : sp
+      })
+      const restoredUids = new Set(restored.map(i => i.uid))
+      const groupsById = new Map((latest.groups || []).map(g => [g.id, { ...g, itemUids: [...g.itemUids] }]))
+      for (const snap of removedGroups || []) {
+        const backUids = (snap.itemUids || []).filter(u => restoredUids.has(u))
+        if (!backUids.length) continue
+        const existing = groupsById.get(snap.id)
+        if (existing) {
+          const merged = [...existing.itemUids]
+          for (const u of backUids) {
+            if (!merged.includes(u)) merged.push(u)
+          }
+          existing.itemUids = merged
+          existing.updatedAt = stamp
+        } else {
+          groupsById.set(snap.id, { ...snap, itemUids: backUids, updatedAt: stamp })
+        }
+      }
       nextState = normalizeState({
         ...latest,
         rev: (latest.rev || 0) + 1,
         items: [...restored, ...latest.items],
+        spaces,
+        groups: [...groupsById.values()],
         notes
       })
       for (const [id, bundle] of bundles) {
+        if (!restoredIds.has(id)) continue
         if (bundle.photo instanceof Blob) store.put(bundle.photo, getMediaKey('photo', id))
         if (bundle.cut instanceof Blob) store.put(bundle.cut, getMediaKey('cut', id))
         if (bundle.thumb instanceof Blob) store.put(bundle.thumb, getMediaKey('thumb', id))
@@ -546,13 +651,14 @@ export async function restoreItemsWithBundles(itemsToRestore, noteLinkMap, bundl
   })
 
   for (const [id, bundle] of bundles) {
+    if (!committed.restoredIds.has(id)) continue
     if (bundle.photo instanceof Blob) setCachedUrl('photo', id, bundle.photo)
     if (bundle.cut instanceof Blob) setCachedUrl('cut', id, bundle.cut)
     if (bundle.thumb instanceof Blob) setCachedUrl('thumb', id, bundle.thumb)
     if (bundle.extra instanceof Blob) setCachedUrl('extra', id, bundle.extra)
   }
-  broadcastSync(committed.rev)
-  return committed
+  broadcastSync(committed.nextState.rev)
+  return committed.nextState
 }
 
 export async function cachedMesh(id) {
@@ -659,6 +765,10 @@ export async function replaceEntireDatabase(nextState, mediaEntries, { saveRollb
 
   const tx = database.transaction(STORE, 'readwrite')
   const store = tx.objectStore(STORE)
+  const atWrite = await reqPromise(store.get(1))
+  if (atWrite?.rev !== currentRaw?.rev || (rollbackSnap?.state && rollbackSnap.state.rev !== currentRaw?.rev)) {
+    throw Error('数据发生变化，请重新确认恢复')
+  }
   const existingKeys = await reqPromise(store.getAllKeys())
   for (const key of existingKeys) {
     if (key !== ROLLBACK_KEY) store.delete(key)
@@ -682,4 +792,41 @@ export async function restoreFromRollback() {
   const snap = await getRawRecord(ROLLBACK_KEY)
   if (!snap || !snap.state) throw Error('没有可回滚的自动备份')
   return replaceEntireDatabase(snap.state, snap.media || [], { saveRollback: false })
+}
+
+// A network or decoding await must never allow an older snapshot to replace a newer one.
+export async function commitSnapshot(expectedRev, next, entries, { saveRollback = false } = {}) {
+  const rollbackSnap = saveRollback ? await captureDatabaseSnapshot() : null
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readwrite')
+  const store = tx.objectStore(STORE)
+  const current = await reqPromise(store.get(1))
+  if (
+    (current?.rev || 1) !== expectedRev ||
+    (rollbackSnap?.state && (rollbackSnap.state.rev || 1) !== expectedRev)
+  ) {
+    await txDone(tx)
+    return false
+  }
+  const done = txDone(tx)
+  try {
+    if (rollbackSnap?.state) store.put(rollbackSnap, ROLLBACK_KEY)
+    for (const [key, value] of entries) {
+      if (value == null) store.delete(key)
+      else store.put(value, key)
+    }
+    store.put(next, 1)
+  } catch (error) {
+    tx.abort()
+    await done.catch(() => {})
+    throw error
+  }
+  await done
+  for (const [key, value] of entries) {
+    const i = key.indexOf(':')
+    if (i > 0 && !key.startsWith('mesh:')) setCachedUrl(key.slice(0, i), key.slice(i + 1), value)
+  }
+  broadcastSync(next.rev)
+  await hydrateMediaUrls(next.items, next.spaces)
+  return true
 }

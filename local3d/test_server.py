@@ -41,6 +41,10 @@ class Local3dServerTests(unittest.TestCase):
         self.assertIsNone(server.resolve_static_path('/.git/HEAD'))
         self.assertIsNone(server.resolve_static_path('/local3d/server.py'))
         self.assertIsNone(server.resolve_static_path('/local3d/model.ckpt'))
+        self.assertIsNone(server.resolve_static_path('/local3d/sync-snapshot.json'))
+        self.assertIsNone(server.resolve_static_path('/local3d/sync-snapshot.tmp'))
+        self.assertIsNone(server.resolve_static_path('/local3d/engine.log.old'))
+        self.assertIsNone(server.resolve_static_path('/local3d/session.js'))
         self.assertIsNone(server.resolve_static_path('/node_modules/three/package.json'))
 
     def test_health_and_static_endpoints(self):
@@ -111,9 +115,87 @@ class Local3dServerTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(body.decode('utf-8'))['ok'])
 
-            status, _, body = self.request('GET', '/sync/snapshot', headers=headers)
+            status, response_headers, body = self.request('GET', '/sync/snapshot', headers=headers)
+            tag = response_headers['ETag']
+            newer = payload + b' '
+            self.assertEqual(self.request('PUT', '/sync/snapshot', newer, {**headers, 'If-Match': tag})[0], 200)
+            for condition in [{'If-Match': tag}, {'If-None-Match': '*'}]:
+                self.assertEqual(self.request('PUT', '/sync/snapshot', payload, {**headers, **condition})[0], 412)
+            self.assertEqual(self.request('GET', '/sync/snapshot', headers=headers)[2], newer)
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body.decode('utf-8'))['format'], 'mythings-backup')
+        finally:
+            if tmp_file.exists():
+                tmp_file.unlink()
+            server.SYNC_FILE = orig_file
+
+    def test_session_js_same_origin_and_lan_protection(self):
+        # Same-origin loopback script load -> 200 with CORP header
+        status, headers, body = self.request(
+            'GET',
+            '/local3d/session.js',
+            headers={
+                'Sec-Fetch-Site': 'same-origin',
+                'Referer': f'http://127.0.0.1:{self.port}/',
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertIn(server.TOKEN.encode('utf-8'), body)
+        self.assertEqual(headers.get('Cross-Origin-Resource-Policy'), 'same-origin')
+
+        # Cross-site XSSI attempt -> 403
+        status, _, _ = self.request(
+            'GET',
+            '/local3d/session.js',
+            headers={'Sec-Fetch-Site': 'cross-site', 'Referer': 'https://evil.example/'},
+        )
+        self.assertEqual(status, 403)
+
+        # Simulated LAN mode with non-loopback Host -> 403 (never leak TOKEN to LAN)
+        orig_host = server.HOST
+        server.HOST = '0.0.0.0'
+        try:
+            status, _, _ = self.request(
+                'GET',
+                '/local3d/session.js',
+                headers={'Host': f'192.168.1.5:{self.port}', 'Sec-Fetch-Site': 'same-origin'},
+            )
+            self.assertEqual(status, 403)
+        finally:
+            server.HOST = orig_host
+
+    def test_concurrent_sync_get_and_put_no_lock_errors(self):
+        orig_file = server.SYNC_FILE
+        tmp_file = server.ROOT / 'test-concurrent-sync.json'
+        server.SYNC_FILE = tmp_file
+        errors = []
+        try:
+            headers = {'Origin': 'null', 'X-Mythings': server.TOKEN, 'Content-Type': 'application/json'}
+            init_payload = json.dumps({'format': 'mythings-backup', 'version': 3, 'seq': 0}).encode('utf-8')
+            self.assertEqual(self.request('PUT', '/sync/snapshot', init_payload, headers)[0], 200)
+
+            def writer():
+                for i in range(1, 16):
+                    body = json.dumps({'format': 'mythings-backup', 'version': 3, 'seq': i}).encode('utf-8')
+                    st, _, _ = self.request('PUT', '/sync/snapshot', body, headers)
+                    if st != 200:
+                        errors.append(('PUT', st))
+
+            def reader():
+                for _ in range(25):
+                    st, _, body = self.request('GET', '/sync/snapshot', headers=headers)
+                    if st != 200:
+                        errors.append(('GET', st))
+                    else:
+                        json.loads(body.decode('utf-8'))
+
+            t1 = threading.Thread(target=writer)
+            t2 = threading.Thread(target=reader)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+            self.assertEqual(errors, [])
         finally:
             if tmp_file.exists():
                 tmp_file.unlink()
