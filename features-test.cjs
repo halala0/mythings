@@ -430,8 +430,18 @@ const fs = require('fs')
     await p.waitForSelector('#toast:has-text("已补足库存")')
     await p.click('#close')
 
+    // 16. Test v4.0 Annual Collection Report & High-Res Poster PNG export
+    await p.click('#homeReportBtn')
+    await p.waitForSelector('.reportHero')
+    const [reportDl] = await Promise.all([
+      p.waitForEvent('download'),
+      p.click('#exportReportPoster')
+    ])
+    assert.match(reportDl.suggestedFilename(), /^mythings-report-.*\.png$/)
+    await p.click('#close')
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.map(String).join('; '))
-    console.log('all v1.2 - v3.3 features passed')
+    console.log('all v1.2 - v4.0 features passed')
   } finally {
     await b.close()
   }

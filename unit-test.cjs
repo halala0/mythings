@@ -52,6 +52,7 @@ const { resolveFinderPath } = loadEsm('src/components/finder.js')
 const { buildBoxQrPayload, encodeQrMatrix, parseBoxQrPayload } = loadEsm('src/qrcode.js')
 const { computeRestockList, formatShoppingListText } = loadEsm('src/components/restock.js')
 const { buildStateIndexes } = loadEsm('src/core/perf.js')
+const { computeAnnualReport } = loadEsm('src/report.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -662,4 +663,21 @@ test('v3.4 performance benchmark: 2000 items index, sync, NL search, schedule & 
   assert.ok(room.zones.length >= 5)
   const elapsed = performance.now() - t0
   assert.ok(elapsed < 1000, `Expected 2000-item ops < 1000ms, got ${elapsed.toFixed(1)}ms`)
+})
+
+test('v4.0 annual collection report computes value, companionship, top categories and treasured item', () => {
+  const s = seedState()
+  s.items[0].buy = '2024-06-01' // > 1 year companion
+  s.items[0].price = '1999'
+  s.items[0].fav = true
+  s.items[2].buy = '2026-03-10'
+  s.items[2].price = '5800'
+  s.items[2].fav = true
+  const rep = computeAnnualReport(s, 'all', { meshCount: 2 }, '2026-12-26')
+  assert.equal(rep.totalItems, 8)
+  assert.equal(rep.totalValue, 7799)
+  assert.equal(rep.companionOverYear, 1)
+  assert.equal(rep.treasuredItem.name, '复古相机')
+  assert.ok(rep.topCategories.length >= 3)
+  assert.equal(rep.meshCount, 2)
 })

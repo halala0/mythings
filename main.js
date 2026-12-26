@@ -27,6 +27,7 @@ import { QUICK_NL_PROMPTS, answerInventoryQuery, isNaturalLanguageQuery } from '
 import { checkAndDispatchNotifications, syncAllNotifications } from './src/notify'
 import { openNoteEditorModal, renderNotesPage } from './src/pages/notes'
 import { renderRemindersPage } from './src/pages/reminders'
+import { openAnnualReportModal } from './src/report'
 import { openSettingsModal } from './src/settings'
 import {
   destroyActiveRoom3D,
@@ -414,6 +415,7 @@ function renderHomeDashboard(soon) {
               <button type="button" class="soft slim" id="homeRestockBtn">🛒 补货清单${
                 restock.needCount ? ` (${restock.needCount})` : ''
               }</button>
+              <button type="button" class="soft slim" id="homeReportBtn">📊 年度报告</button>
             </div>
             <div class="nlPrompts">
               ${QUICK_NL_PROMPTS.map(
@@ -592,6 +594,10 @@ function renderHomeDashboard(soon) {
   if (batchCapBtn) batchCapBtn.onclick = () => openBatchCapture()
   const restockBtn = $('#homeRestockBtn')
   if (restockBtn) restockBtn.onclick = () => openRestock()
+  const reportBtn = $('#homeReportBtn')
+  if (reportBtn) {
+    reportBtn.onclick = () => openAnnualReportModal({ modal, getState: () => state, openModal, toast })
+  }
 
   document.querySelectorAll('[data-nl-prompt]').forEach(btn => {
     btn.onclick = () => {

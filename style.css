@@ -2517,6 +2517,92 @@ form:has(#photoTools:not([hidden])) .icons {
   font-size: 13px;
 }
 
+/* v4.0 Annual Collection Report */
+.reportModal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.reportHero {
+  padding: 18px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #1b1736 0%, #312561 60%, #1d3557 100%);
+  color: white;
+}
+
+.reportTag {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: #cabaff;
+}
+
+.reportHero h3 {
+  font-size: 20px;
+  margin: 4px 0 14px;
+}
+
+.reportKpis {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.reportKpis div {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #ffffff14;
+}
+
+.reportKpis b {
+  display: block;
+  font-size: 20px;
+  color: #f5f0ff;
+}
+
+.reportKpis span {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.reportBarRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.reportBarRow > span {
+  width: 52px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reportBarTrack {
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.reportBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #7052ea, #64c2ff);
+}
+
+.reportBarRow small {
+  width: 72px;
+  text-align: right;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .grid {

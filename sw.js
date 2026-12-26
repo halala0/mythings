@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mythings-app-v3.0.0'
+const CACHE_NAME = 'mythings-app-v4.0.0'
 const CORE_ASSETS = [
   './',
   './index.html',
