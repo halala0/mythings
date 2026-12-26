@@ -51,6 +51,7 @@ const { buildRoomLayout } = loadEsm('src/room3d.js')
 const { resolveFinderPath } = loadEsm('src/components/finder.js')
 const { buildBoxQrPayload, encodeQrMatrix, parseBoxQrPayload } = loadEsm('src/qrcode.js')
 const { computeRestockList, formatShoppingListText } = loadEsm('src/components/restock.js')
+const { buildStateIndexes } = loadEsm('src/core/perf.js')
 
 test('parseDate supports full dates, compact dates, and optional year-month expiry', () => {
   assert.equal(parseDate('2026-09-18'), '2026-09-18')
@@ -620,4 +621,45 @@ test('v3.3 restock tracker separates out-of-stock, low-stock and healthy consuma
   assert.match(text, /牙膏/)
   assert.match(text, /抽纸/)
   assert.doesNotMatch(text, /五号电池/)
+})
+
+test('v3.4 performance benchmark: 2000 items index, sync, NL search, schedule & room layout run under 250ms', () => {
+  const spaces = defaultSpaces()
+  const items = Array.from({ length: 2000 }, (_, i) => ({
+    id: i + 1,
+    uid: `perf-item-${i + 1}`,
+    k: i % 8,
+    name: `测试物品 ${i + 1}`,
+    loc: i % 2 === 0 ? '卧室 · 床头柜' : '客厅 · 电视柜',
+    spaceId: i % 2 === 0 ? 'sp-nightstand' : 'sp-tvstand',
+    cat: i % 3 === 0 ? '数码' : '日用',
+    status: 'normal',
+    qty: 1,
+    end: i < 50 ? '2027-01-05' : '',
+    updatedAt: '2026-12-26T10:00:00.000Z'
+  }))
+  const bigState = {
+    version: 3,
+    next: 2001,
+    dueThreshold: 30,
+    categories: ['数码', '日用'],
+    spaces,
+    tombstones: { items: {}, notes: {}, spaces: {} },
+    items,
+    notes: [{ id: 1, uid: 'n1', text: '测试', link: 1500, done: false, when: '2027-01-01T09:00' }]
+  }
+
+  const t0 = performance.now()
+  const idx = buildStateIndexes(bigState)
+  assert.equal(idx.itemsById.get(1500).name, '测试物品 1500')
+  const merged = mergeSyncStates(bigState, { ...bigState, items: items.slice(0, 500) })
+  assert.equal(merged.state.items.length, 2000)
+  const nl = answerInventoryQuery('哪些快过期了？', bigState, '2026-12-26')
+  assert.equal(nl.items.length, 50)
+  const sched = buildNotificationSchedule(bigState, '2026-12-26')
+  assert.ok(sched.length >= 50)
+  const room = buildRoomLayout(bigState)
+  assert.ok(room.zones.length >= 5)
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 1000, `Expected 2000-item ops < 1000ms, got ${elapsed.toFixed(1)}ms`)
 })

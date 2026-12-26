@@ -58,7 +58,7 @@ export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
       ? `开封·${due(exp.date)}`
       : due(exp.date)
     : ''
-  return `<div class="art"><img alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
+  return `<div class="art"><img loading="lazy" decoding="async" alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
     showDue ? `<span class="badge">${dueText}</span>` : ''
   }</div>`
 }

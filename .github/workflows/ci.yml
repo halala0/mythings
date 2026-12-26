@@ -26,8 +26,11 @@ jobs:
       - name: Build frontend and mobile bundles
         run: npm run build:mobile
 
-      - name: Run Node unit tests
+      - name: Run static config and bundle consistency checks
+        run: npm run check
+
+      - name: Run Node unit & 2000-item performance tests
         run: npm run test:unit
 
-      - name: Run Python local3d server tests
+      - name: Run Python local3d server & sync tests
         run: python -m unittest discover -s local3d -p "test_*.py" -v

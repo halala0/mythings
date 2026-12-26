@@ -446,10 +446,11 @@ export function buildIcsCalendar(state) {
     )
   }
 
+  const itemsById = new Map((state.items || []).map(a => [a.id, a]))
   for (const note of state.notes) {
     if (note.done || !note.when) continue
     const clean = note.when.replace(/[-:]/g, '') + '00'
-    const linked = state.items.find(a => a.id === note.link)
+    const linked = note.link ? itemsById.get(note.link) : null
     const repeat = getRepeatMeta(note.repeat)
     lines.push(
       'BEGIN:VEVENT',

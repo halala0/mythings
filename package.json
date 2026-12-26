@@ -1,6 +1,6 @@
 {
   "name": "mythings",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Local-first 3D collectible inventory cards with offline AI recognition, OCR, and TripoSR 3D reconstruction.",
   "main": "main.js",
   "engines": {
@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "esbuild main.js --bundle --minify --outfile=app.js",
+    "check": "node scripts/check.cjs",
     "build:mobile": "npm run build && node scripts/prepare-mobile.cjs",
     "generate-icons": "node scripts/generate-icons.cjs",
     "preview-models": "esbuild preview.js --bundle --outfile=render.js && node render.cjs",
