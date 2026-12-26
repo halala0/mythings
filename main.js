@@ -1,368 +1,1592 @@
-import {readLabel} from './label'
-import {recognize} from './recognition'
-import {model,reconstructed} from './models'
-const $=q=>document.querySelector(q), modal=$('dialog'), main=$('main')
-const shapes=['M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z','M5 10a7 7 0 0 1 14 0q0 6 2 7H3q2-1 2-7M10 21h4','M9 5H5v16h14V5h-4M9 3h6v4H9zM8 13l3 3 5-5','M12 4v16M4 12h16','M18 18l4 4M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0','M12 21S2 15 2 8a5 5 0 0 1 10-1A5 5 0 0 1 22 8q0 6-10 13Z','M20 10q0 5-8 12Q4 15 4 10a8 8 0 0 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0','M5 5l14 14M19 5 5 19']
-const icon=i=>`<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${shapes[i]}"/></svg>`
-const names=['头戴式耳机','玫瑰香水','复古相机','游戏手柄','运动手表','备用钥匙','旅行背包','维生素 C'],cats=['数码','美妆','日用','药品','其他'],pages=['收藏册','到期提醒','备忘录'],colors=['cabffc b7d8ff','ffc7dc ffdbc4','afd7ff 9ce7e6','d1c2fc f3ccf2','ffd395 ffcbad','fae5ac f9d9d3','aae2d3 bce9bc','bdcafb ddd4ff']
-const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-function date(n=0){let d=new Date();d.setDate(d.getDate()+n);return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
-const days=d=>Math.round((Date.parse(d)-Date.parse(date()))/86400000)
-const due=d=>days(d)<0?'已过期':days(d)===0?'今天到期':days(d)+' 天后到期'
-const seed=()=>({next:9,notes:[],items:names.map((name,k)=>({id:k+1,k,name,cat:cats[[0,1,0,0,0,2,2,3][k]],loc:['卧室 · 床头柜','卧室 · 梳妆台','书房 · 展示柜','客厅 · 电视柜','卧室 · 床头柜','玄关 · 第一层抽屉','衣帽间 · 顶层','客厅 · 药箱'][k],fav:k===0||k===2,end:k===1?date(12):k===7?date(5):'',demo:true}))})
-let db,state,page=0,filter='全部',query='',timer
-function toast(s){clearTimeout(timer);$('#toast').textContent=s;timer=setTimeout(()=>$('#toast').textContent='',2700)}
-let request=indexedDB.open('mythings-v1',1)
-request.onupgradeneeded=()=>request.result.createObjectStore('data')
-request.onerror=()=>main.textContent='请允许浏览器使用本地存储后重试'
-request.onsuccess=()=>{db=request.result;let r=db.transaction('data').objectStore('data').get(1);r.onsuccess=()=>{state=r.result||seed();if(!r.result)save(state);else render()}}
-function save(next,message,added=false){
- let tx=db.transaction('data','readwrite')
- const store=tx.objectStore('data')
- for(const old of state.items){
-  if(!old.photo)continue
-  const item=next.items.find(x=>x.id===old.id)
-  if(!item||old.photo!==item.photo||old.cut!==item.cut)store.delete('mesh:'+old.id)
- }
- store.put(next,1)
- tx.oncomplete=()=>{state=next;modal.close();render();if(added)collect();if(message)toast(message)}
- tx.onabort=()=>alert('保存失败，请检查浏览器存储空间。')
-}
-const src=a=>a.useCut&&a.cut?a.cut:a.photo||a.k+'.png',theme=a=>{let [c,d]=colors[a.k].split(' ');return `--c:#${c};--d:#${d}`}
-function art(a){return `<div class="art"><img alt="" class="${a.photo?(a.useCut?'photo cut':'photo'):''}" src="${src(a)}">${a.end&&days(a.end)<=30?`<span class="badge">${due(a.end)}</span>`:''}</div>`}
-function card(a){return `<article class="card ${a.finish||'prism'}" style="${theme(a)}"><div class="face"><button class="open" data-show="${a.id}"><div class="serial"><b>✦</b> #${String(a.id).padStart(4,'0')}</div>${art(a)}<div class="name">${esc(a.name)}</div><span class="loc">${icon(6)}${esc(a.loc)}</span></button><button class="fav ${a.fav?'liked':''}" aria-label="特别收藏" aria-pressed="${!!a.fav}" data-fav="${a.id}">${icon(5)}</button></div></article>`}
-const find=id=>state.items.find(a=>a.id===+id)
-function render(){
- let {items,notes}=state,soon=items.filter(a=>a.end&&days(a.end)<=30).sort((a,b)=>days(a.end)-days(b.end))
- $('nav').innerHTML=pages.map((p,i)=>`<button class="${page===i?'on':''}" data-page="${i}">${icon(i)}${p}${i===1&&soon.length?'<small>'+soon.length+'</small>':''}</button>`).join('')
- $('#add').innerHTML=icon(3)+(page===2?'新建备忘':'添加物品')
- main.innerHTML=`<div class="title"><h1>${page?pages[page]:'我的收藏'}<small>${[items.length+' 件物品','30 天内及已过期',notes.filter(n=>!n.done).length+' 项待办'][page]}</small></h1>${!page?'<div class="search">'+icon(4)+'<input type="search" placeholder="搜索物品、位置或分类" value="'+esc(query)+'"></div>':''}</div>${page?'<p class="hint">提醒仅在应用内显示，关闭页面后不会推送</p>':''}<section></section><footer>仅保存在当前浏览器 ${items.some(a=>a.demo)?'<button id="clear">清除示例物品</button>':''}</footer>`
- if(!page){
- $('.search input').oninput=e=>{query=e.target.value;grid()}
- grid()
- }else $('section').innerHTML=(page===1?soon.map(a=>`<div class="entry"><button data-show="${a.id}"><img src="${src(a)}"><span>${esc(a.name)}<small>${esc(a.loc)} · ${a.end}</small></span></button><span class="danger">${due(a.end)}</span></div>`):[...notes].sort((a,b)=>Number(a.done)-Number(b.done)||(a.when||'z').localeCompare(b.when||'z')).map(n=>`<div class="entry"><button data-note="${n.id}"><span class="${n.done?'done':''}">${esc(n.text)}<small>${n.when?esc(n.when.replace('T',' ')):''}</small></span></button>${find(n.link)?`<button data-show="${n.link}">${esc(find(n.link).name)}</button>`:''}<button class="soft" data-toggle="${n.id}">${n.done?'撤销':'完成'}</button></div>`)).join('')||'<p class="hint">'+(page===1?'暂无临期物品':'还没有备忘，点击「新建备忘」记录一件事')+'</p>'
-}
-function grid(){
- let list=state.items.filter(a=>(filter==='全部'||a.cat===filter||filter==='特别收藏'&&a.fav)&&[a.name,a.loc,a.cat].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
- $('section').innerHTML='<div class="filters">'+['全部',...cats,'特别收藏'].map(f=>`<button class="${filter===f?'on':''}" data-filter="${f}">${f==='特别收藏'?icon(5):''}${f}</button>`).join('')+'</div><div class="grid">'+list.map(card).join('')+'</div>'+(!list.length?'<p class="hint">这里还没有物品，试试其他分类或添加一件。</p>':'')
- document.querySelectorAll('.card').forEach(el=>shine(el))
-}
-function open(title,html){
- modal.classList.remove('viewer')
- modal.innerHTML=`<div class="row between"><h2>${esc(title)}</h2><button aria-label="关闭" id="close">${icon(7)}</button></div>${html}`
- $('#close').onclick=()=>modal.close();modal.showModal();modal.scrollTop=0
-}
-const finishes=['虹彩','冰晶','玫瑰','黑金']
-const motion=matchMedia('(prefers-reduced-motion: reduce)')
-function shine(el,allowTouch=false){
- el.onpointermove=e=>{
-  if(motion.matches||(!allowTouch&&e.pointerType==='touch'))return
-  const r=el.getBoundingClientRect(),x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))
-  const tilt=allowTouch?9:14
-  for(const [key,val] of Object.entries({x:x*100+'%',y:y*100+'%',rx:(.5-y)*tilt+'deg',ry:(x-.5)*tilt+'deg',angle:110+x*35+'deg'}))el.style.setProperty('--'+key,val)
- }
- el.onpointerleave=el.onpointercancel=()=>{for(const k of ['rx','ry','x','y','angle'])el.style.removeProperty('--'+k)}
- el.onpointerup=e=>{if(e.pointerType==='touch')el.onpointerleave()}
-}
-function collect(){
- const first=$('.card')
- if(!first)return
- if(first.getBoundingClientRect().top<0)window.scrollTo(0,0)
- if(motion.matches)return
- first.classList.add('arrive')
- first.addEventListener('animationend',e=>{if(e.animationName==='arrive')first.classList.remove('arrive')})
-}
-let generating=null
-function cachedMesh(id){
- return new Promise((resolve,reject)=>{
-  const read=db.transaction('data').objectStore('data').get('mesh:'+id)
-  read.onsuccess=()=>resolve(read.result)
-  read.onerror=()=>reject(read.error)
- })
-}
-function localKey(){
- return new Promise((resolve,reject)=>{
-  const s=document.createElement('script')
-  s.onload=()=>{s.remove();resolve(window.localModelKey)}
-  s.onerror=()=>{s.remove();reject(Error('启动服务'))}
-  s.src='local3d/session.js?v='+Date.now()
-  document.head.append(s)
- })
-}
-async function generateMesh(a){
- const key=await localKey()
- const photo=await (await fetch(a.cut||a.photo)).blob()
- const res=await fetch('http://127.0.0.1:47831/generate',{method:'POST',headers:{'X-Mythings':key},body:photo,signal:AbortSignal.timeout(250000)})
- if(!res.ok)throw Error(res.status===409?'正在生成其他模型':res.status===403?'启动服务':'建模失败，请检查照片和显存后重试')
- const bytes=await res.arrayBuffer()
- if(new DataView(bytes).getUint32(0)!==0x676c5446)throw Error('模型数据异常')
- await new Promise((resolve,reject)=>{
-  const tx=db.transaction('data','readwrite'),store=tx.objectStore('data')
-  const read=store.get(1)
-  read.onsuccess=()=>{
-   const current=read.result.items.find(x=>x.id===a.id)
-   if(!current||current.photo!==a.photo||current.cut!==a.cut){tx.abort();return}
-   store.put(bytes,'mesh:'+a.id)
+import { readLabel } from './label'
+import { recognize } from './recognition'
+import {
+  buildBackupPayload,
+  buildIcsCalendar,
+  defaultBackupFilename,
+  triggerDownload
+} from './src/backup'
+import {
+  ensureMediaUrl,
+  loadAndMigrateState,
+  mutateState,
+  reloadIfChanged,
+  restoreItemsWithBundles,
+  snapshotItemBundle,
+  subscribeSync
+} from './src/db'
+import { openSettingsModal } from './src/settings'
+import { openSpaceFormModal, renderSpacesPage, setActiveSpace } from './src/spaces'
+import {
+  DEFAULT_CATS,
+  FINISH_KEYS,
+  FINISH_NAMES,
+  ITEM_STATUSES,
+  PRESET_CAT_INDEX,
+  PRESET_NAMES,
+  canvasToBlob,
+  createThumbnailBlob,
+  dataUrlToBlob,
+  date,
+  days,
+  due,
+  esc,
+  getEffectiveStatus,
+  getSpacePath,
+  icon,
+  timeGreeting
+} from './src/utils'
+import { bindShine, itemImageSrc, itemTheme, openCardViewer, renderArt } from './src/viewer'
+
+const $ = q => document.querySelector(q)
+const modal = $('dialog')
+const main = $('main')
+const toastEl = $('#toast')
+const motion = matchMedia('(prefers-reduced-motion: reduce)')
+const coarsePointer = matchMedia('(pointer: coarse)')
+
+const NAV_TABS = [
+  { id: 'home', label: '首页', iconIndex: 9 },
+  { id: '0', label: '收藏册', iconIndex: 0 },
+  { id: 'spaces', label: '空间', iconIndex: 10 },
+  { id: '1', label: '到期提醒', iconIndex: 1 },
+  { id: '2', label: '备忘录', iconIndex: 2 }
+]
+
+let state = null
+let page = 'home' // 'home' | 0 | 'spaces' | 1 | 2
+let filter = '全部'
+let statusFilter = '全部状态'
+let locFilter = '全部位置'
+let locMenuOpen = false
+let sortBy = 'recent'
+let query = ''
+let noteQuery = ''
+let noteOnlyTodo = false
+let batchMode = false
+let migrationBannerDismissed = false
+const selectedIds = new Set()
+let toastTimer = null
+let pendingUndo = null
+
+function toast(message, undoAction = null) {
+  clearTimeout(toastTimer)
+  pendingUndo = undoAction
+  toastEl.replaceChildren()
+  if (!message) return
+  const span = document.createElement('span')
+  span.textContent = message
+  toastEl.append(span)
+  if (undoAction) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'undoBtn'
+    btn.textContent = '撤销'
+    btn.onclick = async () => {
+      const fn = pendingUndo
+      pendingUndo = null
+      clearTimeout(toastTimer)
+      toastEl.replaceChildren()
+      if (fn) await fn()
+    }
+    toastEl.append(btn)
   }
-  tx.oncomplete=resolve
-  tx.onabort=()=>reject(Error('照片已更换或本地空间不足'))
- })
- return bytes
-}
-function photoControls(a,display){
- const panel=$('#modelBar'),button=$('#build3d'),hint=$('dialog .hint'),download=$('#download3d')
- let mesh,showing=false
- const active=()=>modal.open&&panel.isConnected
- function message(text){
-  hint.textContent=text
-  button.disabled=false
-  button.textContent=mesh?(showing?'查看照片':'查看 3D'):'生成 3D'
-  download.hidden=!mesh
- }
- async function show(){
-  if(!active())return
-  try{
-   const view=await reconstructed(mesh)
-   if(!active())return
-   display(view);showing=true;message('拖动旋转 · 背面由 AI 推测')
-  }catch{message('当前设备无法预览，可下载模型')}
- }
- async function watch(job){
-  button.disabled=true;button.textContent='生成中…'
-  hint.textContent='正在本机建模，可关闭卡片，保持页面打开'
-  try{mesh=await job;await show();if(!active())toast('3D 模型已保存，重新打开卡片即可查看')}
-  catch(e){
-   const text=e instanceof TypeError||e.message==='启动服务'?'请双击项目中的「启动mythings.cmd」后重试':e.message
-   if(active())message(text);else toast(text)
-  }
- }
- button.onclick=()=>{
-  if(showing){
-   $('dialog .art').outerHTML=art(a);showing=false;message('照片卡 · 点击照片翻面');return
-  }
-  if(mesh)return show()
-  if(generating){message('请等待上一件物品生成完成');return}
-  const job=generateMesh(a).finally(()=>generating=null)
-  generating={id:a.id,job};watch(job)
- }
- download.onclick=()=>{
-  const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob([mesh],{type:'model/gltf-binary'}))
-  link.download=a.name+'.glb';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000)
- }
- if(generating?.id===a.id)watch(generating.job)
- else cachedMesh(a.id).then(bytes=>{
-  if(!active())return
-  if(bytes){mesh=bytes;show()}
-  else message(a.cut?'使用抠图在本机建模 · 背面由 AI 推测':'建议使用背景干净的单件物品照片')
- }).catch(()=>message('无法读取模型缓存'))
+  toastTimer = setTimeout(
+    () => {
+      pendingUndo = null
+      toastEl.replaceChildren()
+    },
+    undoAction ? 6500 : 2800
+  )
 }
 
-function detail(a){
- const serial=String(a.id).padStart(4,'0'), notes=state.notes.filter(n=>n.link===a.id)
- const number=`<div class="serial"><b>✦</b> #${serial}</div>`
- const fields=[['存放位置',a.loc],['分类',a.cat],['购买日期',a.buy||'未填写'],['到期日期',a.end?a.end+' · '+due(a.end):'未设置']]
- open('收藏卡',`
- <div class="tilt ${a.finish||'prism'}" style="${theme(a)}">
- <div class="turn">
-  <section class="side front" aria-label="卡片正面"><div class="face">
-   <div class="row between">${number}<span class="stamp">mythings</span></div>
-   ${art(a)}
-   <div class="caption"><h2>${esc(a.name)}</h2><span class="loc">${icon(6)}${esc(a.loc)}</span></div>
-   <div class="row between edition"><span>${esc(a.cat)}</span><span>✧　${finishes[['prism','ice','rose','gold'].indexOf(a.finish||'prism')]}　✧</span></div>
-  </div></section>
-  <section class="side back" aria-label="卡片背面" inert><div class="face">
-   <div class="row between">${number}<span class="stamp">mythings</span></div>
-   <div class="records"><h2>${esc(a.name)}</h2>
-   ${fields.map(([label,value])=>`<div class="field"><span>${label}</span><b>${esc(value)}</b></div>`).join('')}
-   <h4>关联备忘 · ${notes.length}</h4>
-   ${notes.map(n=>`<button class="task" data-note="${n.id}">${n.done?'✓':'○'} ${esc(n.text)}</button>`).join('')}
-   </div>
-   <div class="row between actions"><button id="edit">编辑物品</button><button id="bind">关联备忘</button><button class="danger" id="remove">删除</button></div>
-  </div></section>
- </div></div>
- <div class="hint">${a.photo?'照片卡 · 点击照片翻面':'拖动旋转模型 · 轻点翻面'}</div>
- <div class="viewerButtons"><button id="flip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 13a9 9 0 0 1 16-7l2 3m0-6v6h-6M21 11a9 9 0 0 1-16 7l-2-3m0 6v-6h6"/></svg><span>翻面查看详情</span></button>
- ${a.photo?'<div id="modelBar"><button id="build3d" disabled>生成 3D</button><button id="download3d" hidden>下载 GLB</button></div>':''}</div>`)
- modal.classList.add('viewer')
- const tilt=$('.tilt'),front=$('.front'),back=$('.back'),hint=$('dialog .hint')
- shine(tilt,true)
- $('#edit').onclick=()=>edit(a);$('#bind').onclick=()=>note({link:a.id});$('#remove').onclick=()=>remove(x=>x.id===a.id)
- let dragged=false
- function flip(){
-  const reversed=tilt.classList.toggle('reversed')
-  front.inert=reversed;back.inert=!reversed
-  $('#flip span').textContent=reversed?'翻回正面':'翻面查看详情'
-  hint.style.visibility=reversed?'hidden':'visible'
- }
- $('#flip').onclick=flip
- front.addEventListener('pointerdown',()=>dragged=false,true)
- front.onclick=()=>{if(!dragged)flip()}
- function display({canvas,draw}){
-  $('dialog .art img').replaceWith(canvas)
-  let x=0,y=0,start
-  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);start=[e.clientX,e.clientY,x,y]}
-  canvas.onpointermove=e=>{
-   if(!canvas.hasPointerCapture(e.pointerId))return
-   const dx=e.clientX-start[0],dy=e.clientY-start[1]
-   if(Math.hypot(dx,dy)>5)dragged=true
-   if(dragged){x=start[2]+dx*.017;y=start[3]+dy*.017;draw(x,y)}
-  }
- }
- if(a.photo)photoControls(a,display)
- else try{display(model(a.k))}catch{hint.textContent='静态预览 · 轻点翻面'}
+function findItem(id) {
+  return state.items.find(a => a.id === Number(id))
 }
-function remove(test){
- if(!confirm('确认删除这些物品？关联备忘会保留。'))return
- save({...state,items:state.items.filter(a=>!test(a)),notes:state.notes.map(n=>test(find(n.link)||{})?{...n,link:0}:n)},'已删除')
+
+function getAllLocations() {
+  const fromItems = state.items.map(a => a.loc.trim()).filter(Boolean)
+  const fromSpaces = (state.spaces || []).map(s => getSpacePath(state.spaces, s.id)).filter(Boolean)
+  return [...new Set([...fromItems, ...fromSpaces])].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
-function edit(a={}){
- let k=a.k??0,photo=a.photo||''
- open(a.id?'编辑物品':'添加物品',`<form><div class="icons">${names.map((n,i)=>`<button type="button" title="${n}"><img src="${i}.png" alt="${n}"></button>`).join('')}</div><input type="file" accept="image/*" hidden><div class="row capture"><button type="button" class="primary" id="snap">拍照识别</button><button type="button" class="soft" id="pick">选择照片</button></div>
- <p class="scanHelp">拍清物品、位置标签或包装日期，自动填写可识别的信息。</p>
- <section id="photoTools" hidden>
-  <div id="preview"><img alt="卡面预览"></div>
-  <div class="versions"><button type="button" data-version>原图</button><button type="button" data-version>抠图</button><button type="button" id="retry">重新识别</button></div>
-  <div role="status" id="status"></div><div id="choices"></div>
- </section><fieldset><legend>卡面材质</legend><div class="materials">${['prism','ice','rose','gold'].map((v,i)=>`<label class="${v}"><input type="radio" name="finish" value="${v}" ${(a.finish||'prism')===v?'checked':''}><span>${finishes[i]}</span></label>`).join('')}</div></fieldset><label>物品名称<input name="item" required maxlength="60" placeholder="例如 旅行相机" value="${esc(a.name)}"></label><label>存放位置<input name="loc" required maxlength="100" placeholder="例如 书房第二层抽屉" value="${esc(a.loc)}"></label><label>分类<select name="cat">${cats.map(c=>`<option ${a.cat===c?'selected':''}>${c}</option>`).join('')}</select></label><details id="dates"><summary></summary><div class="row"><label>购买日期<input type="date" name="buy" value="${a.buy||''}"></label><label>到期日期<input type="date" name="end" value="${a.end||''}"></label></div></details><button class="primary wide" type="submit">保存卡片</button></form>`)
- let f=$('form'),file=$('[type=file]'),buttons=[...document.querySelectorAll('.icons button')]
- let original=photo,cut=a.cut||'',useCut=!!(cut&&a.useCut),job,revision=0
- const manual=new Set(a.id?['item','loc','cat','buy','end']:[])
- const assigned=new Set()
- const pick=$('#pick'),tools=$('#photoTools'),status=$('#status'),choices=$('#choices'),preview=$('#preview'),submit=f.querySelector('[type=submit]')
- const dates=$('#dates')
- function refreshDates(){
-  dates.querySelector('summary').textContent=f.buy.value||f.end.value?'购买与到期日期（选填）':'添加购买或到期日期（选填）'
- }
- for(const key of ['item','loc','cat','buy','end']){
-  const field=f.elements.namedItem(key)
-  field.oninput=field.onchange=()=>{
-   manual.add(key);assigned.delete(key);field.classList.remove('autofilled');refreshDates()
-  }
- }
- function fill(key,value){
-  if(!value||manual.has(key))return
-  const field=f.elements.namedItem(key)
-  field.value=value;assigned.add(key);field.classList.add('autofilled')
-  if(key==='buy'||key==='end'){dates.open=true;refreshDates()}
- }
- function clearAuto(){
-  for(const key of assigned){
-   const field=f.elements.namedItem(key)
-   field.value=key==='cat'?'其他':'';field.classList.remove('autofilled')
-  }
-  assigned.clear();refreshDates()
- }
- dates.open=!!(a.buy||a.end);refreshDates()
- function update(){
-  buttons.forEach((b,i)=>b.classList.toggle('selected',i===k&&!original))
-  tools.hidden=!original
-  pick.innerHTML=original?'<img width="32" height="32" style="object-fit:cover;border-radius:6px" src="'+original+'"> 更换照片':'选择照片'
-  if(!original)return
-  preview.className=f.querySelector('[name=finish]:checked').value
-  preview.querySelector('img').src=useCut?cut:original
-  for(const [i,b] of [...tools.querySelectorAll('[data-version]')].entries()){
-   b.disabled=!!i&&!cut;b.setAttribute('aria-pressed',String(!!i===useCut))
-  }
- }
- f.querySelectorAll('[name=finish]').forEach(r=>r.onchange=update)
- tools.querySelectorAll('[data-version]').forEach((b,i)=>b.onclick=()=>{useCut=!!i;update()})
- function cancel(){
-  revision++;job?.abort();submit.disabled=false
-  choices.replaceChildren();status.textContent=''
- }
- modal.onclose=cancel
- function applySuggestion(s){
-  f.item.value=s.name;f.item.oninput()
-  if(!manual.has('cat'))fill('cat',s.category)
- }
- async function processPhoto(image){
-  const current=revision
-  job=new AbortController()
-  const signal=job.signal
-  status.textContent='正在本机识别物品、位置和标签…'
-  const ocr=readLabel(image,signal)
-  const vision=recognize(image,result=>{
-   if(current!==revision)return
-   cut=result;useCut=!!cut;update()
-  },signal)
-  const [v,t]=await Promise.allSettled([vision,ocr])
-  if(current!==revision||signal.aborted)return
-  const found=v.value?.items||[],best=found[0],label=t.value||{}
-  clearAuto()
-  fill('item',label.item||best?.name)
-  fill('cat',label.cat||best?.category)
-  fill('loc',label.loc||v.value?.location)
-  fill('buy',label.buy);fill('end',label.end)
-  const info=[]
-  if(assigned.size)info.push('已自动填写 '+assigned.size+' 项，请核对')
-  if(!f.item.value)info.push('请手动填写名称')
-  if(!f.loc.value)info.push('请手动填写存放位置')
-  if(!info.length)info.push('已保留手动填写的内容')
-  if(v.status==='rejected'||t.status==='rejected')info.push('部分识别不可用')
-  status.textContent=info.join(' · ')
-  for(const s of found){
-   if(f.item.value===s.name)continue
-   const b=document.createElement('button');b.type='button';b.textContent=s.name
-   b.onclick=()=>applySuggestion(s);choices.append(b)
-  }
- }
- buttons.forEach((b,i)=>b.onclick=()=>{
-  cancel();original=cut='';useCut=false;k=i;file.value=''
-  clearAuto()
-  if(!manual.has('cat'))f.cat.value=cats[[0,1,0,0,0,2,2,3][i]]
-  update()
- })
- update()
- pick.onclick=()=>{file.removeAttribute('capture');file.click()}
- $('#snap').onclick=()=>{file.setAttribute('capture','environment');file.click()}
- $('#retry').onclick=async()=>{
-  cancel();const current=revision
-  const image=new Image();image.src=original
-  await image.decode()
-  if(revision===current)processPhoto(image)
- }
- file.onchange=async()=>{
-  if(!file.files.length)return
-  cancel();const current=revision
-  submit.disabled=true
-  try{
-   const img=await createImageBitmap(file.files[0])
-   if(current!==revision){img.close();return}
-   const c=document.createElement('canvas'),ratio=Math.min(1,1400/Math.max(img.width,img.height))
-   c.width=Math.max(1,Math.round(img.width*ratio));c.height=Math.max(1,Math.round(img.height*ratio))
-   c.getContext('2d').drawImage(img,0,0,c.width,c.height);img.close()
-   original=c.toDataURL('image/webp',.9);cut='';useCut=false
-   clearAuto()
-   if(!manual.has('cat'))f.cat.value='其他'
-   update();processPhoto(c)
-  }catch{alert('无法读取照片，请换用 JPG 或 PNG。')}
-  finally{if(current===revision)submit.disabled=false;file.value=''}
- }
- f.onsubmit=e=>{e.preventDefault();let data=Object.fromEntries(new FormData(f)),name=data.item.trim(),loc=data.loc.trim()
- if(!name||!loc)return alert('请输入名称和位置')
- if(data.buy&&data.end&&data.buy>data.end){dates.open=true;return alert('到期日期不能早于购买日期')}
- let item={id:a.id||state.next,k,photo:original,cut,useCut,name,loc,finish:data.finish,cat:data.cat,buy:data.buy,end:data.end,fav:!!a.fav}
- page=0;filter='全部';query=''
- save({...state,next:state.next+(a.id?0:1),items:a.id?state.items.map(x=>x.id===a.id?item:x):[item,...state.items]},a.id?'卡片已保存':'✦  新卡已入册',!a.id)}
+
+function openModal(title, html) {
+  modal.onclose = null
+  modal.classList.remove('viewer')
+  modal.innerHTML = `<div class="row between"><h2>${esc(title)}</h2><button aria-label="关闭" id="close">${icon(7)}</button></div>${html}`
+  $('#close').onclick = () => modal.close()
+  modal.showModal()
+  modal.scrollTop = 0
 }
-function note(n={}){
- open(n.id?'编辑备忘':'新建备忘',`<form><label>记得做什么<input name="task" required maxlength="160" value="${esc(n.text)}"></label><label>计划时间<input type="datetime-local" name="when" value="${n.when||''}"></label><label>关联物品<select name="link"><option value="0">不关联</option>${state.items.map(a=>`<option value="${a.id}" ${a.id===n.link?'selected':''}>${esc(a.name)} · ${esc(a.loc)}</option>`).join('')}</select></label><button class="primary wide">保存备忘</button></form>${n.id?'<button class="wide danger" id="del">删除备忘</button>':''}`)
- if(n.id)$('#del').onclick=()=>{if(confirm('删除这条备忘？'))save({...state,notes:state.notes.filter(x=>x.id!==n.id)})}
- $('form').onsubmit=e=>{e.preventDefault();let f=e.target,text=f.task.value.trim();if(!text)return alert('请填写备忘');let entry={id:n.id||Date.now(),text,when:f.when.value,link:+f.link.value,done:!!n.done};page=2;save({...state,notes:[entry,...state.notes.filter(x=>x.id!==n.id)]},'备忘已保存')}
-}
-document.addEventListener('click',e=>{
- let b=e.target.closest('button');if(!b||!state)return
- let d=b.dataset
- if(b.id==='add')page===2?note():edit()
- if(b.id==='clear')remove(x=>x.demo)
- if(d.page){page=+d.page;render()}
- if(d.filter){filter=d.filter;grid()}
- if(d.show)detail(find(d.show))
- if(d.fav)save({...state,items:state.items.map(a=>a.id===+d.fav?{...a,fav:!a.fav}:a)})
- if(d.note)note(state.notes.find(n=>n.id===+d.note))
- if(d.toggle)save({...state,notes:state.notes.map(n=>n.id===+d.toggle?{...n,done:!n.done}:n)})
+
+modal.addEventListener('click', e => {
+  if (e.target === modal) modal.close()
 })
-let today=date()
-setInterval(()=>{if(state&&date()!==today){today=date();render()}},30000)
 
+async function commitMutate(mutator, message = '', options = {}) {
+  const {
+    added = false,
+    mediaChanges = null,
+    spaceMediaChange = null,
+    keepModal = false,
+    undoAction = null
+  } = options
+  try {
+    state = await mutateState(mutator, { mediaChanges, spaceMediaChange })
+    if (!keepModal && modal.open) modal.close()
+    render()
+    if (added) playArriveAnimation()
+    if (message) toast(message, undoAction)
+    return state
+  } catch (err) {
+    toast('保存失败，请检查浏览器存储空间：' + (err?.message || ''))
+    return null
+  }
+}
+
+function playArriveAnimation() {
+  const first = $('.card')
+  if (!first) return
+  if (first.getBoundingClientRect().top < 0) window.scrollTo(0, 0)
+  if (motion.matches) return
+  first.classList.add('arrive')
+  first.addEventListener('animationend', e => {
+    if (e.animationName === 'arrive') first.classList.remove('arrive')
+  })
+}
+
+function itemMatchesSearch(item, q) {
+  if (!q) return true
+  const noteText = state.notes
+    .filter(n => n.link === item.id)
+    .map(n => n.text)
+    .join(' ')
+  return [item.name, item.loc, item.cat, item.memo || '', item.lentTo || '', noteText]
+    .join(' ')
+    .toLowerCase()
+    .includes(q)
+}
+
+function matchesCurrentGalleryFilter(item) {
+  const catOk = filter === '全部' || item.cat === filter || (filter === '特别收藏' && item.fav)
+  const locOk = locFilter === '全部位置' || item.loc === locFilter
+  if (!catOk || !locOk) return false
+  if (statusFilter !== '全部状态') {
+    const eff = getEffectiveStatus(item, state.dueThreshold || 30)
+    if (statusFilter === 'expiring' || statusFilter === 'expired') {
+      if (eff.key !== statusFilter) return false
+    } else if ((item.status || 'normal') !== statusFilter) {
+      return false
+    }
+  }
+  return itemMatchesSearch(item, query.trim().toLowerCase())
+}
+
+function sortItems(list) {
+  const copy = [...list]
+  if (sortBy === 'due') {
+    copy.sort((a, b) => days(a.end) - days(b.end))
+  } else if (sortBy === 'name') {
+    copy.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  } else if (sortBy === 'loc') {
+    copy.sort((a, b) => a.loc.localeCompare(b.loc, 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
+  } else if (sortBy === 'cat') {
+    copy.sort((a, b) => a.cat.localeCompare(b.cat, 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
+  }
+  return copy
+}
+
+function cardHtml(a) {
+  const checked = selectedIds.has(a.id)
+  const isBatch = batchMode && page === 0
+  return `<article class="card ${a.finish || 'prism'} ${isBatch && checked ? 'picked' : ''}" style="${itemTheme(a)}">
+    <div class="face">
+      <button class="open" data-show="${a.id}">
+        <div class="serial"><b>✦</b> #${String(a.id).padStart(4, '0')}</div>
+        ${renderArt(a, { preferFull: false, dueThreshold: state.dueThreshold })}
+        <div class="name">${esc(a.name)}</div>
+        <span class="loc">${icon(6)}${esc(a.loc)}</span>
+      </button>
+      ${
+        isBatch
+          ? `<button class="pickBox ${checked ? 'checked' : ''}" aria-label="选择物品" aria-pressed="${checked}" data-pick="${a.id}">${checked ? '✓' : ''}</button>`
+          : `<button class="fav ${a.fav ? 'liked' : ''}" aria-label="特别收藏" aria-pressed="${Boolean(a.fav)}" data-fav="${a.id}">${icon(5)}</button>`
+      }
+    </div>
+  </article>`
+}
+
+function bindAllCards() {
+  document.querySelectorAll('.card').forEach(el => bindShine(el, motion))
+}
+
+function renderMigrationBanner() {
+  if (migrationBannerDismissed) return ''
+  const isFile = location.protocol === 'file:'
+  const hasRealItems = state.items.some(i => !i.demo)
+  if (isFile && hasRealItems) {
+    return `<div class="migrationBanner">
+      <span>当前以本地文件 (file://) 打开。若改用「启动mythings.cmd」(127.0.0.1)，需先导出迁移包再导入。</span>
+      <div class="row" style="margin:0">
+        <button type="button" class="soft slim" id="quickExportMigrate">一键导出迁移包</button>
+        <button type="button" class="soft slim" id="dismissBanner">知道了</button>
+      </div>
+    </div>`
+  }
+  if (!isFile && !hasRealItems && state.notes.length === 0) {
+    return `<div class="migrationBanner">
+      <span>欢迎使用本地服务入口！如果你之前直接打开过 index.html 并录入过物品，可从旧页面导出后在此导入。</span>
+      <div class="row" style="margin:0">
+        <button type="button" class="soft slim" id="openSettingsFromBanner">前往导入迁移包</button>
+        <button type="button" class="soft slim" id="dismissBanner">知道了</button>
+      </div>
+    </div>`
+  }
+  return ''
+}
+
+function renderHomeDashboard(soon) {
+  const todoNotes = state.notes
+    .filter(n => !n.done)
+    .sort((a, b) => (a.when || 'z').localeCompare(b.when || 'z'))
+  const specialItems = state.items.filter(
+    i => i.status === 'lent' || i.status === 'lost'
+  )
+  const attentionCount = soon.length + todoNotes.length + specialItems.length
+  const q = query.trim().toLowerCase()
+
+  const searchResultsHtml = q
+    ? (() => {
+        const matched = state.items.filter(i => itemMatchesSearch(i, q))
+        return `<div class="homeBlock">
+          <div class="row between">
+            <h3>🔍 搜索结果（${matched.length}）</h3>
+            <button type="button" class="soft slim" id="goGallerySearch">在收藏册中筛选 →</button>
+          </div>
+          ${
+            matched.length
+              ? `<div class="grid">${matched.map(cardHtml).join('')}</div>`
+              : '<p class="hint">没有找到匹配的物品，试试换个关键词。</p>'
+          }
+        </div>`
+      })()
+    : ''
+
+  const recentCards = state.items.slice(0, 4)
+  const topSpaces = (state.spaces || []).filter(s => !s.parentId).slice(0, 6)
+
+  $('section').innerHTML = `
+    <div class="homeHero">
+      <div>
+        <h2>${timeGreeting()} 👋</h2>
+        <p class="heroSub">${
+          attentionCount
+            ? `今天有 <b>${attentionCount}</b> 件事情需要关注`
+            : '一切井井有条，今天没有紧急提醒'
+        }</p>
+      </div>
+      <div class="search homeSearch">${icon(4)}<input type="search" id="homeSearchInput" placeholder="你在找什么东西？输入名称、位置或备注" value="${esc(query)}"></div>
+    </div>
+
+    ${searchResultsHtml}
+
+    <div class="statGrid">
+      <button type="button" class="statCard" data-page="0">
+        <span class="statNum">${state.items.length}</span>
+        <span class="statLabel">全部物品</span>
+      </button>
+      <button type="button" class="statCard warn" data-page="1">
+        <span class="statNum">${soon.length}</span>
+        <span class="statLabel">即将过期</span>
+      </button>
+      <button type="button" class="statCard accent" data-page="2">
+        <span class="statNum">${todoNotes.length}</span>
+        <span class="statLabel">待办事项</span>
+      </button>
+    </div>
+
+    ${
+      !q
+        ? `<div class="homeBlock">
+            <div class="row between">
+              <h3>✦ 最近收藏</h3>
+              <button type="button" class="soft slim" data-page="0">查看全部收藏册 →</button>
+            </div>
+            ${
+              recentCards.length
+                ? `<div class="grid">${recentCards.map(cardHtml).join('')}</div>`
+                : '<p class="hint">还没有收藏物品，点击右上角「添加物品」制作第一张闪卡吧。</p>'
+            }
+          </div>`
+        : ''
+    }
+
+    <div class="homeColumns">
+      <div class="homeBlock">
+        <div class="row between">
+          <h3>⏳ 即将过期</h3>
+          <button type="button" class="soft slim" data-page="1">全部 (${soon.length})</button>
+        </div>
+        ${
+          soon.length
+            ? soon
+                .slice(0, 4)
+                .map(
+                  a => `<div class="entry compact">
+                    <button data-show="${a.id}">
+                      <img src="${itemImageSrc(a)}">
+                      <span>${esc(a.name)}<small>${esc(a.loc)} · ${a.end}</small></span>
+                    </button>
+                    <span class="danger">${due(a.end)}</span>
+                  </div>`
+                )
+                .join('')
+            : '<p class="hint">暂无临期或过期物品</p>'
+        }
+      </div>
+
+      <div class="homeBlock">
+        <div class="row between">
+          <h3>📝 待办备忘</h3>
+          <button type="button" class="soft slim" data-page="2">全部 (${todoNotes.length})</button>
+        </div>
+        ${
+          todoNotes.length
+            ? todoNotes
+                .slice(0, 4)
+                .map(
+                  n => `<div class="entry compact">
+                    <button data-note="${n.id}">
+                      <span>○ ${esc(n.text)}<small>${n.when ? esc(n.when.replace('T', ' ')) : '无计划时间'}</small></span>
+                    </button>
+                    <button class="soft slim" data-toggle="${n.id}">完成</button>
+                  </div>`
+                )
+                .join('')
+            : '<p class="hint">没有待办备忘，生活轻松自在</p>'
+        }
+      </div>
+    </div>
+
+    ${
+      specialItems.length
+        ? `<div class="homeBlock">
+            <h3>📌 状态关注（借出 / 找不到）</h3>
+            <div class="subSpaceChips">
+              ${specialItems
+                .map(
+                  it => `<button type="button" class="spaceChip" data-show="${it.id}">
+                    <span>${it.status === 'lent' ? '🟡' : '❓'}</span>
+                    <b>${esc(it.name)}</b>
+                    <small>${
+                      it.status === 'lent'
+                        ? it.lentTo
+                          ? `借给 ${esc(it.lentTo)}`
+                          : '已借出'
+                        : '找不到'
+                    }</small>
+                  </button>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        : ''
+    }
+
+    <div class="homeBlock">
+      <div class="row between">
+        <h3>🏠 我的空间</h3>
+        <button type="button" class="soft slim" data-page="spaces">进入空间管理 →</button>
+      </div>
+      <div class="subSpaceChips">
+        ${topSpaces
+          .map(
+            s => `<button type="button" class="spaceChip" data-jump-space="${esc(s.id)}">
+              <span>${esc(s.icon)}</span>
+              <b>${esc(s.name)}</b>
+            </button>`
+          )
+          .join('')}
+      </div>
+    </div>`
+
+  bindAllCards()
+
+  const homeSearch = $('#homeSearchInput')
+  homeSearch.oninput = e => {
+    query = e.target.value
+    renderHomeDashboard(soon)
+    const restored = $('#homeSearchInput')
+    if (restored) {
+      restored.focus()
+      restored.setSelectionRange(query.length, query.length)
+    }
+  }
+
+  const goGallery = $('#goGallerySearch')
+  if (goGallery) {
+    goGallery.onclick = () => {
+      page = 0
+      render()
+    }
+  }
+
+  document.querySelectorAll('[data-jump-space]').forEach(btn => {
+    btn.onclick = () => {
+      setActiveSpace(btn.dataset.jumpSpace)
+      page = 'spaces'
+      render()
+    }
+  })
+}
+
+function renderGrid() {
+  const categories = state.categories || DEFAULT_CATS
+  if (filter !== '全部' && filter !== '特别收藏' && !categories.includes(filter)) {
+    filter = '全部'
+  }
+  const locations = getAllLocations()
+  if (locFilter !== '全部位置' && !locations.includes(locFilter)) {
+    locFilter = '全部位置'
+  }
+
+  const list = sortItems(state.items.filter(matchesCurrentGalleryFilter))
+  const locMenuHtml = locMenuOpen
+    ? `<div class="locMenu" role="menu">
+        <button type="button" class="${locFilter === '全部位置' ? 'on' : ''}" data-loc="全部位置">全部位置</button>
+        ${locations
+          .map(
+            l =>
+              `<button type="button" class="${locFilter === l ? 'on' : ''}" data-loc="${esc(l)}">${esc(l)}</button>`
+          )
+          .join('')}
+      </div>`
+    : ''
+
+  const toolbar = `
+    <div class="filters">
+      ${['全部', ...categories, '特别收藏']
+        .map(
+          f =>
+            `<button class="${filter === f ? 'on' : ''}" data-filter="${esc(f)}">${
+              f === '特别收藏' ? icon(5) : ''
+            }${esc(f)}</button>`
+        )
+        .join('')}
+    </div>
+    <div class="subbar">
+      <div class="locWrap">
+        <button type="button" class="soft slim ${locFilter !== '全部位置' ? 'on' : ''}" id="locFilterBtn" aria-expanded="${locMenuOpen}">${icon(6)}<span>${esc(locFilter)}</span></button>
+        ${locMenuHtml}
+      </div>
+      <select id="statusSelect" aria-label="按状态筛选">
+        <option value="全部状态" ${statusFilter === '全部状态' ? 'selected' : ''}>全部状态</option>
+        ${ITEM_STATUSES.map(
+          s =>
+            `<option value="${s.key}" ${statusFilter === s.key ? 'selected' : ''}>${s.badge} ${s.label}</option>`
+        ).join('')}
+        <option value="expiring" ${statusFilter === 'expiring' ? 'selected' : ''}>🟠 即将过期</option>
+        <option value="expired" ${statusFilter === 'expired' ? 'selected' : ''}>🔴 已过期</option>
+      </select>
+      <select id="sortSelect" aria-label="排序方式">
+        <option value="recent" ${sortBy === 'recent' ? 'selected' : ''}>默认排序</option>
+        <option value="due" ${sortBy === 'due' ? 'selected' : ''}>到期时间优先</option>
+        <option value="name" ${sortBy === 'name' ? 'selected' : ''}>按名称排序</option>
+        <option value="loc" ${sortBy === 'loc' ? 'selected' : ''}>按位置分组</option>
+        <option value="cat" ${sortBy === 'cat' ? 'selected' : ''}>按分类排序</option>
+      </select>
+      <button type="button" class="soft slim ${batchMode ? 'on' : ''}" id="toggleBatch">${
+        batchMode ? '完成批量' : '批量管理'
+      }</button>
+    </div>
+    ${
+      batchMode
+        ? `<div class="batchBar">
+            <span>已选 ${selectedIds.size} 项</span>
+            <button type="button" class="soft slim" id="batchAll">${
+              selectedIds.size === list.length && list.length ? '取消全选' : '全选当前'
+            }</button>
+            <button type="button" class="soft slim" id="batchMove" ${selectedIds.size ? '' : 'disabled'}>批量改位置</button>
+            <button type="button" class="soft slim" id="batchCat" ${selectedIds.size ? '' : 'disabled'}>批量改分类</button>
+            <button type="button" class="soft slim danger" id="batchDel" ${selectedIds.size ? '' : 'disabled'}>批量删除</button>
+          </div>`
+        : ''
+    }`
+
+  $('section').innerHTML =
+    toolbar +
+    '<div class="grid">' +
+    list.map(cardHtml).join('') +
+    '</div>' +
+    (!list.length ? '<p class="hint">这里还没有物品，试试其他分类或添加一件。</p>' : '')
+
+  $('#locFilterBtn').onclick = ev => {
+    ev.stopPropagation()
+    locMenuOpen = !locMenuOpen
+    renderGrid()
+  }
+  document.querySelectorAll('.locMenu [data-loc]').forEach(btn => {
+    btn.onclick = ev => {
+      ev.stopPropagation()
+      locFilter = btn.dataset.loc
+      locMenuOpen = false
+      renderGrid()
+    }
+  })
+  $('#statusSelect').onchange = e => {
+    statusFilter = e.target.value
+    renderGrid()
+  }
+  $('#sortSelect').onchange = e => {
+    sortBy = e.target.value
+    renderGrid()
+  }
+  $('#toggleBatch').onclick = () => {
+    batchMode = !batchMode
+    selectedIds.clear()
+    renderGrid()
+  }
+
+  if (batchMode) {
+    $('#batchAll').onclick = () => {
+      if (selectedIds.size === list.length && list.length) selectedIds.clear()
+      else list.forEach(a => selectedIds.add(a.id))
+      renderGrid()
+    }
+    $('#batchMove').onclick = () => openBatchMoveModal()
+    $('#batchCat').onclick = () => openBatchCatModal()
+    $('#batchDel').onclick = () => removeItems(a => selectedIds.has(a.id), { skipConfirm: false })
+  }
+
+  bindAllCards()
+}
+
+function openBatchMoveModal() {
+  const locations = getAllLocations()
+  const targetIds = new Set(selectedIds)
+  openModal(
+    `批量修改位置（${targetIds.size} 件）`,
+    `<form id="batchForm">
+      <label>新的存放位置
+        <input name="loc" list="batchLocList" required maxlength="100" placeholder="例如 书房第二层抽屉">
+        <datalist id="batchLocList">${locations.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
+      </label>
+      <button class="primary wide" type="submit">确认修改</button>
+    </form>`
+  )
+  $('#batchForm').onsubmit = async e => {
+    e.preventDefault()
+    const loc = e.target.loc.value.trim()
+    if (!loc) return
+    const now = new Date().toISOString()
+    batchMode = false
+    selectedIds.clear()
+    await commitMutate(
+      latest => ({
+        ...latest,
+        items: latest.items.map(a => {
+          if (!targetIds.has(a.id)) return a
+          const nextHistory =
+            a.loc !== loc
+              ? [...(a.locHistory || []), { from: a.loc, to: loc, at: now }].slice(-30)
+              : a.locHistory || []
+          return { ...a, loc, locHistory: nextHistory }
+        })
+      }),
+      `已更新 ${targetIds.size} 件物品的位置`
+    )
+  }
+}
+
+function openBatchCatModal() {
+  const targetIds = new Set(selectedIds)
+  openModal(
+    `批量修改分类（${targetIds.size} 件）`,
+    `<form id="batchForm">
+      <label>目标分类
+        <select name="cat">${state.categories.map(c => `<option>${esc(c)}</option>`).join('')}</select>
+      </label>
+      <button class="primary wide" type="submit">确认修改</button>
+    </form>`
+  )
+  $('#batchForm').onsubmit = async e => {
+    e.preventDefault()
+    const cat = e.target.cat.value
+    batchMode = false
+    selectedIds.clear()
+    await commitMutate(
+      latest => ({
+        ...latest,
+        items: latest.items.map(a => (targetIds.has(a.id) ? { ...a, cat } : a))
+      }),
+      `已将 ${targetIds.size} 件物品移至「${cat}」`
+    )
+  }
+}
+
+function renderNotesSection() {
+  const q = noteQuery.trim().toLowerCase()
+  const filtered = [...state.notes]
+    .filter(n => {
+      if (noteOnlyTodo && n.done) return false
+      if (!q) return true
+      const linked = findItem(n.link)
+      return [n.text, n.when || '', linked?.name || '', linked?.loc || '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    })
+    .sort((a, b) => Number(a.done) - Number(b.done) || (a.when || 'z').localeCompare(b.when || 'z'))
+
+  const controls = `
+    <div class="subbar notesBar">
+      <div class="search slimSearch">${icon(4)}<input id="noteSearch" type="search" placeholder="搜索备忘或关联物品" value="${esc(noteQuery)}"></div>
+      <button type="button" class="soft slim ${noteOnlyTodo ? 'on' : ''}" id="toggleTodoOnly">仅看待办</button>
+      <button type="button" class="soft slim" id="exportNotesIcs">导出 .ics</button>
+    </div>`
+
+  const rows = filtered
+    .map(
+      n => `<div class="entry">
+        <button data-note="${n.id}">
+          <span class="${n.done ? 'done' : ''}">${esc(n.text)}<small>${n.when ? esc(n.when.replace('T', ' ')) : ''}</small></span>
+        </button>
+        ${findItem(n.link) ? `<button data-show="${n.link}">${esc(findItem(n.link).name)}</button>` : ''}
+        <button class="soft" data-toggle="${n.id}">${n.done ? '撤销' : '完成'}</button>
+      </div>`
+    )
+    .join('')
+
+  $('section').innerHTML =
+    controls + (rows || '<p class="hint">还没有匹配的备忘，点击「新建备忘」记录一件事</p>')
+
+  const searchInput = $('#noteSearch')
+  searchInput.oninput = e => {
+    noteQuery = e.target.value
+    renderNotesSection()
+    const restored = $('#noteSearch')
+    if (restored) {
+      restored.focus()
+      restored.setSelectionRange(noteQuery.length, noteQuery.length)
+    }
+  }
+  $('#toggleTodoOnly').onclick = () => {
+    noteOnlyTodo = !noteOnlyTodo
+    renderNotesSection()
+  }
+  $('#exportNotesIcs').onclick = () => {
+    const ics = buildIcsCalendar(state)
+    triggerDownload(
+      new Blob([ics], { type: 'text/calendar;charset=utf-8' }),
+      `mythings-reminders-${date()}.ics`
+    )
+    toast('日历文件已导出')
+  }
+}
+
+function render() {
+  const { items, notes } = state
+  const threshold = state.dueThreshold || 30
+  const soon = items
+    .filter(a => {
+      const st = a.status || 'normal'
+      return st !== 'used' && st !== 'archived' && a.end && days(a.end) <= threshold
+    })
+    .sort((a, b) => days(a.end) - days(b.end))
+
+  $('nav').innerHTML = NAV_TABS.map(t => {
+    const isActive = String(page) === t.id
+    const badge = t.id === '1' && soon.length ? `<small>${soon.length}</small>` : ''
+    return `<button class="${isActive ? 'on' : ''}" data-page="${t.id}">${icon(t.iconIndex)}<span>${t.label}</span>${badge}</button>`
+  }).join('')
+
+  const addLabel = page === 2 ? '新建备忘' : page === 'spaces' ? '新建空间' : '添加物品'
+  $('#add').innerHTML = icon(3) + addLabel
+
+  const headerTitle =
+    page === 'home'
+      ? ''
+      : page === 0
+      ? `<h1>我的收藏<small>${items.length} 件物品</small></h1>`
+      : page === 'spaces'
+      ? `<h1>空间管理<small>${(state.spaces || []).length} 个空间</small></h1>`
+      : page === 1
+      ? `<h1>到期提醒<small>${threshold} 天内及已过期</small></h1>`
+      : `<h1>备忘录<small>${notes.filter(n => !n.done).length} 项待办</small></h1>`
+
+  main.innerHTML = `
+    ${renderMigrationBanner()}
+    ${
+      headerTitle
+        ? `<div class="title">
+            ${headerTitle}
+            ${
+              page === 0
+                ? `<div class="search">${icon(4)}<input type="search" placeholder="搜索物品、位置、分类或备注" value="${esc(query)}"></div>`
+                : ''
+            }
+          </div>`
+        : ''
+    }
+    ${
+      page === 1 || page === 2
+        ? '<p class="hint">提醒仅在应用内显示，可在「数据与设置」中导出 .ics 日历</p>'
+        : ''
+    }
+    <section></section>
+    <footer>
+      <span>本地离线存储</span>
+      <button type="button" id="openSettings">${icon(8)}数据与设置</button>
+      ${items.some(a => a.demo) ? '<button type="button" id="clear">清除示例物品</button>' : ''}
+    </footer>`
+
+  const dismissBtn = $('#dismissBanner')
+  if (dismissBtn) {
+    dismissBtn.onclick = () => {
+      migrationBannerDismissed = true
+      render()
+    }
+  }
+  const quickExport = $('#quickExportMigrate')
+  if (quickExport) {
+    quickExport.onclick = async () => {
+      const payload = await buildBackupPayload(state, { includeMeshes: false })
+      triggerDownload(
+        new Blob([JSON.stringify(payload)], { type: 'application/json' }),
+        defaultBackupFilename()
+      )
+      toast('迁移备份包已导出，可在 127.0.0.1 页面导入')
+    }
+  }
+  const openFromBanner = $('#openSettingsFromBanner')
+  if (openFromBanner) openFromBanner.onclick = () => openSettings()
+
+  if (page === 'home') {
+    renderHomeDashboard(soon)
+  } else if (page === 0) {
+    $('.search input').oninput = e => {
+      query = e.target.value
+      renderGrid()
+    }
+    renderGrid()
+  } else if (page === 'spaces') {
+    renderSpacesPage($('section'), {
+      modal,
+      getState: () => state,
+      openModal,
+      cardHtml,
+      bindAllCards,
+      toast,
+      onMutate: commitMutate,
+      onOpenItem: id => openDetail(findItem(id)),
+      onAddItemInSpace: (spaceId, path) => openEditModal({ spaceId, loc: path })
+    })
+  } else if (page === 1) {
+    $('section').innerHTML =
+      soon
+        .map(
+          a => `<div class="entry">
+            <button data-show="${a.id}">
+              <img src="${itemImageSrc(a)}">
+              <span>${esc(a.name)}<small>${esc(a.loc)} · ${a.end}</small></span>
+            </button>
+            <span class="danger">${due(a.end)}</span>
+          </div>`
+        )
+        .join('') || '<p class="hint">暂无临期物品</p>'
+  } else {
+    renderNotesSection()
+  }
+}
+
+async function removeItems(predicate, { skipConfirm = false } = {}) {
+  const targets = state.items.filter(predicate)
+  if (!targets.length) return
+  if (
+    !skipConfirm &&
+    !confirm(`确认删除这 ${targets.length} 件物品？关联备忘会保留，删除后可立即撤销。`)
+  ) {
+    return
+  }
+
+  const bundles = new Map()
+  for (const item of targets) {
+    bundles.set(item.id, await snapshotItemBundle(item.id))
+  }
+  const targetIds = new Set(targets.map(t => t.id))
+  const noteLinkMap = new Map()
+  for (const n of state.notes) {
+    if (targetIds.has(n.link)) noteLinkMap.set(n.id, n.link)
+  }
+
+  batchMode = false
+  selectedIds.clear()
+
+  await commitMutate(
+    latest => ({
+      ...latest,
+      items: latest.items.filter(a => !targetIds.has(a.id)),
+      notes: latest.notes.map(n => (targetIds.has(n.link) ? { ...n, link: 0 } : n))
+    }),
+    `已删除 ${targets.length} 件物品`,
+    {
+      undoAction: async () => {
+        state = await restoreItemsWithBundles(targets, noteLinkMap, bundles)
+        render()
+        toast('已恢复删除的物品')
+      }
+    }
+  )
+}
+
+function openDetail(a) {
+  if (!a) return
+  openCardViewer(a, {
+    modal,
+    state,
+    motion,
+    openModal,
+    toast,
+    onEdit: item => openEditModal(item),
+    onBind: item => openNoteModal({ link: item.id }),
+    onRemove: item => removeItems(x => x.id === item.id, { skipConfirm: true })
+  })
+}
+
+async function openEditModal(a = {}) {
+  let k = a.k ?? 0
+  let originalUrl = a.id && a.hasPhoto ? await ensureMediaUrl('photo', a.id) : ''
+  let cutUrl = a.id && a.hasCut ? await ensureMediaUrl('cut', a.id) : ''
+  let extraUrl = a.id && a.hasExtra ? await ensureMediaUrl('extra', a.id) : ''
+
+  let photoBlob = null
+  let cutBlob = null
+  let thumbBlob = null
+  let extraBlob = null
+  let photoChanged = false
+  let cutChanged = false
+  let extraChanged = false
+
+  let useCut = Boolean(cutUrl && a.useCut)
+  let job = null
+  let revision = 0
+  let isRecognizing = false
+
+  const categories = state.categories || DEFAULT_CATS
+  const itemCat = a.cat && categories.includes(a.cat) ? a.cat : categories[0]
+  const locations = getAllLocations()
+  const spaces = state.spaces || []
+  const currentStatus = a.status || 'normal'
+  const isTouch = coarsePointer.matches
+
+  openModal(
+    a.id ? '编辑物品' : '添加物品',
+    `<form>
+      <div class="icons">
+        ${PRESET_NAMES.map((n, i) => `<button type="button" title="${n}"><img src="${i}.png" alt="${n}"></button>`).join('')}
+      </div>
+      <input type="file" accept="image/*" hidden>
+      <div class="row capture">
+        ${isTouch ? '<button type="button" class="primary" id="snap">拍照识别</button>' : ''}
+        <button type="button" class="${isTouch ? 'soft' : 'primary'}" id="pick">选择照片</button>
+      </div>
+      <p class="scanHelp">拍清物品、位置标签或包装日期，自动填写可识别的信息。</p>
+      <section id="photoTools" hidden>
+        <div id="preview"><img alt="卡面预览"></div>
+        <div class="versions">
+          <button type="button" data-version>原图</button>
+          <button type="button" data-version>抠图</button>
+          <button type="button" id="retry">重新识别</button>
+        </div>
+        <div role="status" id="status"></div>
+        <div id="choices"></div>
+      </section>
+      <fieldset>
+        <legend>卡面材质</legend>
+        <div class="materials">
+          ${FINISH_KEYS.map(
+            (v, i) =>
+              `<label class="${v}"><input type="radio" name="finish" value="${v}" ${(a.finish || 'prism') === v ? 'checked' : ''}><span>${FINISH_NAMES[i]}</span></label>`
+          ).join('')}
+        </div>
+      </fieldset>
+      <label>物品名称<input name="item" required maxlength="60" placeholder="例如 旅行相机" value="${esc(a.name)}"></label>
+      <label>关联空间（选填）
+        <select name="spaceId">
+          <option value="">不绑定空间树</option>
+          ${spaces
+            .map(
+              s =>
+                `<option value="${esc(s.id)}" ${a.spaceId === s.id ? 'selected' : ''}>${esc(
+                  s.icon
+                )} ${esc(getSpacePath(spaces, s.id))}</option>`
+            )
+            .join('')}
+        </select>
+      </label>
+      <label>存放位置
+        <input name="loc" list="locSuggestions" required maxlength="100" placeholder="例如 书房第二层抽屉" value="${esc(a.loc)}">
+        <datalist id="locSuggestions">${locations.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
+      </label>
+      <div class="row">
+        <label>分类
+          <select name="cat">${categories.map(c => `<option ${itemCat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        </label>
+        <label>物品状态
+          <select name="status">
+            ${ITEM_STATUSES.map(
+              s =>
+                `<option value="${s.key}" ${currentStatus === s.key ? 'selected' : ''}>${s.badge} ${s.label}</option>`
+            ).join('')}
+          </select>
+        </label>
+      </div>
+      <div id="lentFields" class="row" ${currentStatus === 'lent' ? '' : 'hidden'}>
+        <label>借给谁<input name="lentTo" maxlength="40" placeholder="例如 小明" value="${esc(a.lentTo || '')}"></label>
+        <label>预计归还<input type="date" name="returnBy" value="${a.returnBy || ''}"></label>
+      </div>
+      <details id="dates">
+        <summary></summary>
+        <div class="row">
+          <label>购买日期<input type="date" name="buy" value="${a.buy || ''}"></label>
+          <label>到期日期<input type="date" name="end" value="${a.end || ''}"></label>
+        </div>
+      </details>
+      <details id="moreFields" ${a.qty > 1 || a.price || a.memo || a.hasExtra ? 'open' : ''}>
+        <summary>更多信息（数量、价格、备注、附图）</summary>
+        <div class="row">
+          <label>数量<input type="number" name="qty" min="1" max="9999" value="${a.qty || 1}"></label>
+          <label>价格（元）<input type="number" name="price" min="0" step="0.01" placeholder="选填" value="${esc(a.price ?? '')}"></label>
+        </div>
+        <label>备注<textarea name="memo" rows="2" maxlength="300" placeholder="型号、序列号、使用说明等">${esc(a.memo || '')}</textarea></label>
+        <div class="row extraRow">
+          <button type="button" class="soft slim" id="pickExtra">${extraUrl ? '更换附图/凭证' : '添加附图/凭证'}</button>
+          <button type="button" class="soft slim danger" id="clearExtra" ${extraUrl ? '' : 'hidden'}>移除附图</button>
+          <img id="extraThumb" class="extraThumb" alt="" ${extraUrl ? `src="${extraUrl}"` : 'hidden'}>
+        </div>
+      </details>
+      <p id="formError" class="formError" hidden></p>
+      <button class="primary wide" type="submit">保存卡片</button>
+    </form>`
+  )
+
+  const f = $('form')
+  const file = $('[type=file]')
+  const buttons = [...document.querySelectorAll('.icons button')]
+  const manual = new Set(a.id ? ['item', 'loc', 'cat', 'buy', 'end'] : a.loc ? ['loc'] : [])
+  const assigned = new Set()
+  const pick = $('#pick')
+  const tools = $('#photoTools')
+  const status = $('#status')
+  const choices = $('#choices')
+  const preview = $('#preview')
+  const submit = f.querySelector('[type=submit]')
+  const dates = $('#dates')
+  const formError = $('#formError')
+  const lentFields = $('#lentFields')
+  const tempObjectUrls = []
+
+  const trackTempUrl = blob => {
+    const url = URL.createObjectURL(blob)
+    tempObjectUrls.push(url)
+    return url
+  }
+
+  function showFormError(msg) {
+    formError.textContent = msg
+    formError.hidden = !msg
+  }
+
+  function refreshDates() {
+    dates.querySelector('summary').textContent =
+      f.buy.value || f.end.value ? '购买与到期日期（选填）' : '添加购买或到期日期（选填）'
+  }
+
+  f.spaceId.onchange = () => {
+    if (f.spaceId.value) {
+      const path = getSpacePath(spaces, f.spaceId.value)
+      if (path) {
+        f.loc.value = path
+        manual.add('loc')
+        assigned.delete('loc')
+        f.loc.classList.remove('autofilled')
+      }
+    }
+  }
+
+  f.status.onchange = () => {
+    lentFields.hidden = f.status.value !== 'lent'
+  }
+
+  for (const key of ['item', 'loc', 'cat', 'buy', 'end']) {
+    const field = f.elements.namedItem(key)
+    field.oninput = field.onchange = () => {
+      manual.add(key)
+      assigned.delete(key)
+      field.classList.remove('autofilled')
+      showFormError('')
+      refreshDates()
+    }
+  }
+
+  function fill(key, value) {
+    if (!value || manual.has(key)) return
+    const field = f.elements.namedItem(key)
+    if (key === 'cat' && !categories.includes(value)) return
+    field.value = value
+    assigned.add(key)
+    field.classList.add('autofilled')
+    if (key === 'buy' || key === 'end') {
+      dates.open = true
+      refreshDates()
+    }
+  }
+
+  function clearAuto() {
+    for (const key of assigned) {
+      const field = f.elements.namedItem(key)
+      field.value = key === 'cat' ? (categories.includes('其他') ? '其他' : categories[0]) : ''
+      field.classList.remove('autofilled')
+    }
+    assigned.clear()
+    refreshDates()
+  }
+
+  dates.open = Boolean(a.buy || a.end)
+  refreshDates()
+
+  function update() {
+    buttons.forEach((b, i) => b.classList.toggle('selected', i === k && !originalUrl))
+    tools.hidden = !originalUrl
+    pick.innerHTML = originalUrl
+      ? `<img width="32" height="32" style="object-fit:cover;border-radius:6px" src="${originalUrl}"> 更换照片`
+      : '选择照片'
+    if (!originalUrl) return
+    preview.className = f.querySelector('[name=finish]:checked').value
+    preview.querySelector('img').src = useCut && cutUrl ? cutUrl : originalUrl
+    for (const [i, b] of [...tools.querySelectorAll('[data-version]')].entries()) {
+      b.disabled = Boolean(i) && !cutUrl
+      b.setAttribute('aria-pressed', String(Boolean(i) === useCut))
+    }
+  }
+
+  f.querySelectorAll('[name=finish]').forEach(r => (r.onchange = update))
+  tools.querySelectorAll('[data-version]').forEach((b, i) => {
+    b.onclick = () => {
+      useCut = Boolean(i)
+      update()
+    }
+  })
+
+  function cancel() {
+    revision++
+    isRecognizing = false
+    job?.abort()
+    submit.disabled = false
+    choices.replaceChildren()
+    status.textContent = ''
+  }
+
+  modal.onclose = () => {
+    cancel()
+    for (const u of tempObjectUrls) URL.revokeObjectURL(u)
+    tempObjectUrls.length = 0
+  }
+
+  function applySuggestion(s) {
+    f.item.value = s.name
+    f.item.oninput()
+    if (!manual.has('cat')) fill('cat', s.category)
+  }
+
+  async function processPhoto(image) {
+    const current = revision
+    isRecognizing = true
+    job = new AbortController()
+    const signal = job.signal
+    status.textContent = '正在本机识别物品、位置和标签…（可先直接保存）'
+    const ocr = readLabel(image, signal)
+    const vision = recognize(
+      image,
+      resultDataUrl => {
+        if (current !== revision) return
+        if (resultDataUrl) {
+          cutBlob = dataUrlToBlob(resultDataUrl)
+          cutUrl = cutBlob ? trackTempUrl(cutBlob) : ''
+          cutChanged = true
+          useCut = Boolean(cutUrl)
+        } else {
+          cutBlob = null
+          cutUrl = ''
+          cutChanged = true
+          useCut = false
+        }
+        update()
+      },
+      signal
+    )
+
+    const [v, t] = await Promise.allSettled([vision, ocr])
+    if (current !== revision || signal.aborted) return
+    isRecognizing = false
+
+    const found = v.status === 'fulfilled' ? v.value?.items || [] : []
+    const best = found[0]
+    const label = t.status === 'fulfilled' ? t.value || {} : {}
+    clearAuto()
+    fill('item', label.item || best?.name)
+    fill('cat', label.cat || best?.category)
+    fill('loc', label.loc || (v.status === 'fulfilled' ? v.value?.location : ''))
+    fill('buy', label.buy)
+    fill('end', label.end)
+
+    const info = []
+    if (assigned.size) info.push(`已自动填写 ${assigned.size} 项，请核对`)
+    if (!f.item.value) info.push('请手动填写名称')
+    if (!f.loc.value) info.push('请手动填写存放位置')
+    if (!info.length) info.push('已保留手动填写的内容')
+    if (v.status === 'rejected' || t.status === 'rejected') info.push('部分识别不可用')
+    status.textContent = info.join(' · ')
+
+    choices.replaceChildren()
+    for (const s of found) {
+      if (f.item.value === s.name) continue
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = s.name
+      b.onclick = () => applySuggestion(s)
+      choices.append(b)
+    }
+  }
+
+  buttons.forEach((b, i) => {
+    b.onclick = () => {
+      cancel()
+      originalUrl = ''
+      cutUrl = ''
+      photoBlob = null
+      cutBlob = null
+      thumbBlob = null
+      photoChanged = true
+      cutChanged = true
+      useCut = false
+      k = i
+      file.value = ''
+      clearAuto()
+      if (!manual.has('cat')) {
+        const presetCat = DEFAULT_CATS[PRESET_CAT_INDEX[i]]
+        if (categories.includes(presetCat)) f.cat.value = presetCat
+      }
+      update()
+    }
+  })
+
+  update()
+  pick.onclick = () => {
+    file.removeAttribute('capture')
+    file.click()
+  }
+  const snapBtn = $('#snap')
+  if (snapBtn) {
+    snapBtn.onclick = () => {
+      file.setAttribute('capture', 'environment')
+      file.click()
+    }
+  }
+
+  $('#retry').onclick = async () => {
+    if (!originalUrl) return
+    cancel()
+    const current = revision
+    const image = new Image()
+    image.src = originalUrl
+    await image.decode()
+    if (revision === current) processPhoto(image)
+  }
+
+  $('#pickExtra').onclick = () => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.onchange = async () => {
+      if (!input.files?.length) return
+      try {
+        const img = await createImageBitmap(input.files[0])
+        const c = document.createElement('canvas')
+        const ratio = Math.min(1, 1400 / Math.max(img.width, img.height))
+        c.width = Math.max(1, Math.round(img.width * ratio))
+        c.height = Math.max(1, Math.round(img.height * ratio))
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+        img.close()
+        extraBlob = await canvasToBlob(c, 'image/webp', 0.88)
+        extraUrl = trackTempUrl(extraBlob)
+        extraChanged = true
+        const thumb = $('#extraThumb')
+        thumb.src = extraUrl
+        thumb.hidden = false
+        $('#clearExtra').hidden = false
+        $('#pickExtra').textContent = '更换附图/凭证'
+      } catch {
+        showFormError('无法读取附图，请换用 JPG 或 PNG。')
+      }
+    }
+    input.click()
+  }
+
+  $('#clearExtra').onclick = () => {
+    extraBlob = null
+    extraUrl = ''
+    extraChanged = true
+    $('#extraThumb').hidden = true
+    $('#clearExtra').hidden = true
+    $('#pickExtra').textContent = '添加附图/凭证'
+  }
+
+  file.onchange = async () => {
+    if (!file.files.length) return
+    cancel()
+    const current = revision
+    submit.disabled = true
+    showFormError('')
+    try {
+      const img = await createImageBitmap(file.files[0])
+      if (current !== revision) {
+        img.close()
+        return
+      }
+      const c = document.createElement('canvas')
+      const ratio = Math.min(1, 1400 / Math.max(img.width, img.height))
+      c.width = Math.max(1, Math.round(img.width * ratio))
+      c.height = Math.max(1, Math.round(img.height * ratio))
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+      img.close()
+
+      photoBlob = await canvasToBlob(c, 'image/webp', 0.9)
+      thumbBlob = await createThumbnailBlob(c, 420, 0.85)
+      if (current !== revision) return
+
+      originalUrl = trackTempUrl(photoBlob)
+      cutUrl = ''
+      cutBlob = null
+      photoChanged = true
+      cutChanged = true
+      useCut = false
+      clearAuto()
+      if (!manual.has('cat') && categories.includes('其他')) f.cat.value = '其他'
+      update()
+      processPhoto(c)
+    } catch {
+      showFormError('无法读取照片，请换用 JPG、PNG 或 WebP 格式。')
+    } finally {
+      if (current === revision) submit.disabled = false
+      file.value = ''
+    }
+  }
+
+  f.onsubmit = async e => {
+    e.preventDefault()
+    showFormError('')
+    const data = Object.fromEntries(new FormData(f))
+    const name = String(data.item || '').trim()
+    const loc = String(data.loc || '').trim()
+    if (!name || !loc) {
+      showFormError('请输入物品名称和存放位置')
+      return
+    }
+    if (data.buy && data.end && data.buy > data.end) {
+      dates.open = true
+      showFormError('到期日期不能早于购买日期')
+      return
+    }
+
+    // Refresh latest ID counter before allocating a new item ID
+    if (!a.id) {
+      const fresher = await reloadIfChanged(state.rev)
+      if (fresher) state = fresher
+    }
+
+    const itemId = a.id || state.next
+    const hasPhoto = Boolean(originalUrl)
+    const hasCut = Boolean(cutUrl)
+    const hasExtra = Boolean(extraUrl)
+    const nextRev = photoChanged || cutChanged ? (a.photoRev || 0) + 1 : a.photoRev || 0
+    const nextStatus = data.status || 'normal'
+
+    const prevHistory = Array.isArray(a.locHistory) ? a.locHistory : []
+    const locHistory =
+      a.id && a.loc && a.loc !== loc
+        ? [...prevHistory, { from: a.loc, to: loc, at: new Date().toISOString() }].slice(-30)
+        : prevHistory
+
+    const item = {
+      id: itemId,
+      k,
+      name,
+      loc,
+      spaceId: String(data.spaceId || ''),
+      status: nextStatus,
+      lentTo: nextStatus === 'lent' ? String(data.lentTo || '').trim() : '',
+      returnBy: nextStatus === 'lent' ? String(data.returnBy || '') : '',
+      locHistory,
+      finish: data.finish || 'prism',
+      cat: data.cat,
+      buy: data.buy || '',
+      end: data.end || '',
+      qty: Math.max(1, Math.round(Number(data.qty) || 1)),
+      price: data.price !== '' ? String(data.price).trim() : '',
+      memo: String(data.memo || '').trim(),
+      fav: Boolean(a.fav),
+      hasPhoto,
+      hasCut,
+      hasExtra,
+      useCut: hasCut && useCut,
+      photoRev: nextRev,
+      demo: false
+    }
+
+    const mediaChanges = { id: itemId }
+    if (photoChanged) {
+      mediaChanges.photo = hasPhoto ? photoBlob : null
+      mediaChanges.thumb = hasPhoto ? thumbBlob : null
+    }
+    if (cutChanged) {
+      mediaChanges.cut = hasCut ? cutBlob : null
+    }
+    if (extraChanged) {
+      mediaChanges.extra = hasExtra ? extraBlob : null
+    }
+
+    if (!a.id) {
+      if (page !== 'spaces') page = 0
+      filter = '全部'
+      statusFilter = '全部状态'
+      locFilter = '全部位置'
+      query = ''
+    } else if (
+      (page === 0 && !matchesCurrentGalleryFilter(item)) ||
+      (page === 'home' && query.trim() && !itemMatchesSearch(item, query.trim().toLowerCase()))
+    ) {
+      filter = '全部'
+      statusFilter = '全部状态'
+      locFilter = '全部位置'
+      query = ''
+    }
+
+    const wasRecognizing = isRecognizing
+    cancel()
+    await commitMutate(
+      latest => ({
+        ...latest,
+        next: Math.max(latest.next, itemId + 1),
+        items: a.id
+          ? latest.items.map(x => (x.id === a.id ? item : x))
+          : [item, ...latest.items]
+      }),
+      a.id
+        ? wasRecognizing
+          ? '卡片已保存（识别未完成，可稍后重新识别）'
+          : '卡片已保存'
+        : '✦  新卡已入册',
+      { added: !a.id, mediaChanges }
+    )
+  }
+}
+
+function openNoteModal(n = {}) {
+  openModal(
+    n.id ? '编辑备忘' : '新建备忘',
+    `<form>
+      <label>记得做什么<input name="task" required maxlength="160" value="${esc(n.text)}"></label>
+      <label>计划时间<input type="datetime-local" name="when" value="${n.when || ''}"></label>
+      <label>关联物品
+        <select name="link">
+          <option value="0">不关联</option>
+          ${state.items
+            .map(
+              a =>
+                `<option value="${a.id}" ${a.id === n.link ? 'selected' : ''}>${esc(a.name)} · ${esc(a.loc)}</option>`
+            )
+            .join('')}
+        </select>
+      </label>
+      <button class="primary wide" type="submit">保存备忘</button>
+    </form>
+    ${n.id ? '<button class="wide danger" id="del">删除备忘</button>' : ''}`
+  )
+
+  if (n.id) {
+    $('#del').onclick = () => {
+      const deletedNote = { ...n }
+      commitMutate(
+        latest => ({ ...latest, notes: latest.notes.filter(x => x.id !== n.id) }),
+        '已删除备忘',
+        {
+          undoAction: () =>
+            commitMutate(
+              latest => ({
+                ...latest,
+                notes: latest.notes.some(x => x.id === deletedNote.id)
+                  ? latest.notes
+                  : [deletedNote, ...latest.notes]
+              }),
+              '已恢复备忘'
+            )
+        }
+      )
+    }
+  }
+
+  $('form').onsubmit = e => {
+    e.preventDefault()
+    const f = e.target
+    const text = f.task.value.trim()
+    if (!text) return
+    const entry = {
+      id: n.id || Date.now() + Math.floor(Math.random() * 1000),
+      text,
+      when: f.when.value,
+      link: Number(f.link.value),
+      done: Boolean(n.done)
+    }
+    page = 2
+    commitMutate(
+      latest => ({
+        ...latest,
+        notes: [entry, ...latest.notes.filter(x => x.id !== entry.id)]
+      }),
+      '备忘已保存'
+    )
+  }
+}
+
+function openSettings() {
+  openSettingsModal({
+    modal,
+    getState: () => state,
+    openModal,
+    toast,
+    onStateReplaced: (newState, msg) => {
+      state = newState
+      page = 'home'
+      filter = '全部'
+      statusFilter = '全部状态'
+      locFilter = '全部位置'
+      query = ''
+      if (modal.open) modal.close()
+      render()
+      toast(msg)
+    },
+    onMutate: commitMutate
+  })
+}
+
+async function syncFromOtherTabs() {
+  if (!state) return
+  try {
+    const fresher = await reloadIfChanged(state.rev)
+    if (!fresher) return
+    state = fresher
+    // Avoid disrupting an open form dialog; refresh main view safely behind it
+    if (!modal.open || modal.classList.contains('viewer')) {
+      render()
+    }
+  } catch {
+    // ignore transient IDB read error
+  }
+}
+
+subscribeSync(() => syncFromOtherTabs())
+window.addEventListener('focus', () => syncFromOtherTabs())
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncFromOtherTabs()
+})
+
+document.addEventListener('click', e => {
+  if (locMenuOpen && !e.target.closest('.locWrap')) {
+    locMenuOpen = false
+    if (page === 0 && state) renderGrid()
+  }
+  const b = e.target.closest('button')
+  if (!b || !state) return
+  const d = b.dataset
+
+  if (b.id === 'add') {
+    if (page === 2) openNoteModal()
+    else if (page === 'spaces') {
+      openSpaceFormModal({
+        modal,
+        getState: () => state,
+        openModal,
+        onMutate: commitMutate
+      })
+    } else {
+      openEditModal()
+    }
+  } else if (b.id === 'clear') {
+    removeItems(x => x.demo, { skipConfirm: false })
+  } else if (b.id === 'openSettings' || b.id === 'settingsBtn') {
+    openSettings()
+  } else if (d.page !== undefined) {
+    page = d.page === 'home' || d.page === 'spaces' ? d.page : Number(d.page)
+    batchMode = false
+    locMenuOpen = false
+    selectedIds.clear()
+    render()
+  } else if (d.filter !== undefined) {
+    filter = d.filter
+    renderGrid()
+  } else if (d.pick !== undefined) {
+    const id = Number(d.pick)
+    if (selectedIds.has(id)) selectedIds.delete(id)
+    else selectedIds.add(id)
+    renderGrid()
+  } else if (d.show !== undefined) {
+    if (batchMode && page === 0 && !modal.open) {
+      const id = Number(d.show)
+      if (selectedIds.has(id)) selectedIds.delete(id)
+      else selectedIds.add(id)
+      renderGrid()
+    } else {
+      openDetail(findItem(d.show))
+    }
+  } else if (d.fav !== undefined) {
+    const id = Number(d.fav)
+    commitMutate(
+      latest => ({
+        ...latest,
+        items: latest.items.map(a => (a.id === id ? { ...a, fav: !a.fav } : a))
+      }),
+      '',
+      { keepModal: true }
+    )
+  } else if (d.note !== undefined) {
+    openNoteModal(state.notes.find(n => n.id === Number(d.note)))
+  } else if (d.toggle !== undefined) {
+    const id = Number(d.toggle)
+    commitMutate(
+      latest => ({
+        ...latest,
+        notes: latest.notes.map(n => (n.id === id ? { ...n, done: !n.done } : n))
+      }),
+      '',
+      { keepModal: true }
+    )
+  }
+})
+
+let today = date()
+setInterval(() => {
+  if (state && date() !== today) {
+    today = date()
+    render()
+  }
+}, 30000)
+
+loadAndMigrateState()
+  .then(loaded => {
+    state = loaded
+    render()
+  })
+  .catch(() => {
+    main.textContent = '请允许浏览器使用本地存储后重试'
+  })

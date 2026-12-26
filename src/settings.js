@@ -1,0 +1,302 @@
+import {
+  applyValidatedBackup,
+  buildBackupPayload,
+  buildIcsCalendar,
+  defaultBackupFilename,
+  parseAndPreviewBackup,
+  triggerDownload
+} from './backup'
+import {
+  clearAllMeshes,
+  getRollbackInfo,
+  getStorageStats,
+  restoreFromRollback
+} from './db'
+import { checkLocal3dHealth, shutdownLocal3dServer } from './local3d'
+import { DEFAULT_CATS, date, esc, formatBytes } from './utils'
+
+export function openBackupPreviewModal(incoming, mode, ctx) {
+  const { modal, getState, openModal, toast, onStateReplaced } = ctx
+  const s = incoming.summary
+  const exportedLabel = incoming.exportedAt
+    ? new Date(incoming.exportedAt).toLocaleString('zh-CN')
+    : '未知时间'
+
+  openModal(
+    mode === 'replace' ? '确认覆盖恢复' : '确认合并导入',
+    `<div class="settings">
+      <div class="settingGroup">
+        <h3>备份文件校验通过 ✓</h3>
+        <div class="field"><span>备份版本</span><b>v${incoming.version}</b></div>
+        <div class="field"><span>导出时间</span><b>${esc(exportedLabel)}</b></div>
+        <div class="field"><span>物品 / 备忘 / 空间</span><b>${s.itemCount} 件 · ${s.noteCount} 条 · ${s.spaceCount} 个</b></div>
+        <div class="field"><span>图片 / 3D 模型</span><b>${s.imageCount} 份 · ${s.meshCount} 个</b></div>
+        ${
+          s.sampleNames.length
+            ? `<p class="scanHelp" style="margin-top:10px">示例物品：${esc(s.sampleNames.join('、'))}${s.itemCount > 5 ? ' 等' : ''}</p>`
+            : ''
+        }
+      </div>
+      <p class="scanHelp">${
+        mode === 'replace'
+          ? '⚠️ 覆盖恢复将替换当前数据。系统会先自动保存一份回滚快照，如发现误操作可在「数据与设置」中一键回滚。'
+          : '合并导入会把备份中的物品、空间与备忘追加到当前收藏中，不会删除现有内容。'
+      }</p>
+      <div class="row wrapRow">
+        <button type="button" class="soft" id="cancelImport">取消</button>
+        <button type="button" class="${mode === 'replace' ? 'primary dangerBg' : 'primary'}" id="confirmImport">${
+          mode === 'replace' ? '确认覆盖恢复' : '确认合并导入'
+        }</button>
+      </div>
+    </div>`
+  )
+
+  modal.querySelector('#cancelImport').onclick = () => openSettingsModal(ctx)
+  modal.querySelector('#confirmImport').onclick = async () => {
+    const btn = modal.querySelector('#confirmImport')
+    btn.disabled = true
+    btn.textContent = '导入中…'
+    try {
+      const result = await applyValidatedBackup(getState(), incoming, mode)
+      onStateReplaced(
+        result.state,
+        `已${mode === 'replace' ? '恢复' : '导入'} ${result.importedItems} 件物品和 ${result.importedNotes} 条备忘`
+      )
+    } catch (e) {
+      toast('导入失败：' + e.message)
+      btn.disabled = false
+      btn.textContent = mode === 'replace' ? '确认覆盖恢复' : '确认合并导入'
+    }
+  }
+}
+
+export function openSettingsModal(ctx) {
+  const { modal, getState, openModal, toast, onStateReplaced, onMutate } = ctx
+  const state = getState()
+  const isFileOrigin = location.protocol === 'file:'
+
+  openModal(
+    '数据与设置',
+    `<div class="settings">
+      <section class="settingGroup">
+        <h3>启动来源与跨入口迁移</h3>
+        <p class="scanHelp">${
+          isFileOrigin
+            ? '当前通过本地文件 (file://) 打开。若后续改用「启动mythings.cmd」(http://127.0.0.1:47831)，浏览器会隔离两者的本地数据，请先在此导出备份包，再于 127.0.0.1 页面导入。'
+            : '当前运行在本地服务 (http://127.0.0.1:47831)，这是推荐主入口。如果你曾在旧版直接打开 index.html 录入过物品，可从旧页面导出备份后在此合并导入。'
+        }</p>
+      </section>
+
+      <section class="settingGroup">
+        <h3>数据备份与安全恢复</h3>
+        <p class="scanHelp">导入前会严格校验版本与完整性并展示预览；覆盖恢复前会自动保存回滚快照。</p>
+        <label class="inlineCheck"><input type="checkbox" id="includeMeshes"> 导出备份时包含 3D 模型（文件较大）</label>
+        <div class="row wrapRow">
+          <button type="button" class="primary" id="exportBackup">导出备份 (.json)</button>
+          <button type="button" class="soft" id="importMerge">合并导入</button>
+          <button type="button" class="soft danger" id="importReplace">覆盖恢复</button>
+        </div>
+        <div id="rollbackRow" class="row wrapRow" hidden>
+          <button type="button" class="soft" id="rollbackBtn"></button>
+        </div>
+        <div class="row wrapRow">
+          <button type="button" class="soft" id="exportIcs">导出提醒与备忘日历 (.ics)</button>
+        </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>到期提醒阈值</h3>
+        <div class="row">
+          <label>提前提醒天数
+            <input type="number" id="dueDays" min="1" max="365" value="${state.dueThreshold || 30}">
+          </label>
+          <button type="button" class="soft" id="saveDueDays" style="align-self:flex-end;height:42px">保存</button>
+        </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>自定义分类</h3>
+        <div class="tagList" id="catList"></div>
+        <div class="row">
+          <input id="newCatInput" maxlength="20" placeholder="输入新分类名称，例如 书籍、服饰">
+          <button type="button" class="soft" id="addCatBtn" style="flex-shrink:0">添加</button>
+        </div>
+      </section>
+
+      <section class="settingGroup">
+        <h3>本地存储与 3D 服务</h3>
+        <div id="storageInfo" class="scanHelp">正在统计本地存储占用…</div>
+        <div id="serviceInfo" class="scanHelp">正在检测本地 3D 服务…</div>
+        <div class="row wrapRow">
+          <button type="button" class="soft" id="clearMeshes">清理全部 3D 缓存</button>
+          <button type="button" class="soft danger" id="stopLocal3d" hidden>关闭本地 3D 服务</button>
+        </div>
+      </section>
+    </div>`
+  )
+
+  const renderCategories = () => {
+    const cur = getState()
+    const list = modal.querySelector('#catList')
+    if (!list) return
+    list.innerHTML = cur.categories
+      .map(
+        c => `<span class="tag">${esc(c)}${
+          c !== '其他'
+            ? `<button type="button" class="tagDel" data-del-cat="${esc(c)}" aria-label="删除分类 ${esc(c)}">×</button>`
+            : ''
+        }</span>`
+      )
+      .join('')
+    list.querySelectorAll('[data-del-cat]').forEach(btn => {
+      btn.onclick = async () => {
+        const target = btn.dataset.delCat
+        await onMutate(
+          latest => {
+            const nextCats = latest.categories.filter(c => c !== target)
+            if (!nextCats.length) nextCats.push(...DEFAULT_CATS)
+            return {
+              ...latest,
+              categories: nextCats,
+              items: latest.items.map(it => (it.cat === target ? { ...it, cat: '其他' } : it))
+            }
+          },
+          `已删除分类「${target}」`,
+          { keepModal: true }
+        )
+        renderCategories()
+      }
+    })
+  }
+  renderCategories()
+
+  modal.querySelector('#addCatBtn').onclick = async () => {
+    const input = modal.querySelector('#newCatInput')
+    const name = input.value.trim()
+    if (!name) return
+    if (getState().categories.includes(name)) {
+      toast('该分类已存在')
+      return
+    }
+    await onMutate(
+      latest => ({ ...latest, categories: [...new Set([...latest.categories, name])] }),
+      `已添加分类「${name}」`,
+      { keepModal: true }
+    )
+    input.value = ''
+    renderCategories()
+  }
+
+  modal.querySelector('#saveDueDays').onclick = async () => {
+    const val = Math.min(365, Math.max(1, Math.round(Number(modal.querySelector('#dueDays').value) || 30)))
+    await onMutate(latest => ({ ...latest, dueThreshold: val }), `已设置提前 ${val} 天提醒`, {
+      keepModal: true
+    })
+  }
+
+  modal.querySelector('#exportBackup').onclick = async () => {
+    const btn = modal.querySelector('#exportBackup')
+    btn.disabled = true
+    btn.textContent = '打包中…'
+    try {
+      const includeMeshes = modal.querySelector('#includeMeshes').checked
+      const payload = await buildBackupPayload(getState(), { includeMeshes })
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
+      triggerDownload(blob, defaultBackupFilename())
+      toast('备份文件已导出')
+    } catch (e) {
+      toast('导出失败：' + e.message)
+    } finally {
+      btn.disabled = false
+      btn.textContent = '导出备份 (.json)'
+    }
+  }
+
+  const pickImport = mode => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,application/json'
+    input.onchange = async () => {
+      if (!input.files?.length) return
+      try {
+        const text = await input.files[0].text()
+        const incoming = parseAndPreviewBackup(text)
+        openBackupPreviewModal(incoming, mode, ctx)
+      } catch (e) {
+        toast('备份校验失败：' + e.message)
+      }
+    }
+    input.click()
+  }
+  modal.querySelector('#importMerge').onclick = () => pickImport('merge')
+  modal.querySelector('#importReplace').onclick = () => pickImport('replace')
+
+  getRollbackInfo()
+    .then(info => {
+      const row = modal.querySelector('#rollbackRow')
+      const btn = modal.querySelector('#rollbackBtn')
+      if (!info || !row || !btn) return
+      const timeLabel = new Date(info.savedAt).toLocaleString('zh-CN')
+      btn.textContent = `↩ 回滚至覆盖前自动备份（${timeLabel} · ${info.itemCount} 件物品）`
+      row.hidden = false
+      btn.onclick = async () => {
+        btn.disabled = true
+        try {
+          const restored = await restoreFromRollback()
+          onStateReplaced(restored, '已回滚至覆盖前的自动备份')
+        } catch (e) {
+          toast('回滚失败：' + e.message)
+          btn.disabled = false
+        }
+      }
+    })
+    .catch(() => {})
+
+  modal.querySelector('#exportIcs').onclick = () => {
+    const ics = buildIcsCalendar(getState())
+    triggerDownload(
+      new Blob([ics], { type: 'text/calendar;charset=utf-8' }),
+      `mythings-reminders-${date()}.ics`
+    )
+    toast('日历文件已导出')
+  }
+
+  const refreshStats = () => {
+    getStorageStats()
+      .then(s => {
+        const el = modal.querySelector('#storageInfo')
+        if (!el) return
+        el.textContent = `共 ${getState().items.length} 件物品 · 图片缓存 ${s.photoCount} 份 (${formatBytes(s.photoBytes)}) · 3D 模型 ${s.meshCount} 个 (${formatBytes(s.meshBytes)})`
+      })
+      .catch(() => {})
+  }
+  refreshStats()
+
+  modal.querySelector('#clearMeshes').onclick = async () => {
+    const removed = await clearAllMeshes()
+    toast(removed ? `已清理 ${removed} 个 3D 模型缓存` : '当前没有 3D 模型缓存')
+    refreshStats()
+  }
+
+  checkLocal3dHealth().then(info => {
+    const el = modal.querySelector('#serviceInfo')
+    const stopBtn = modal.querySelector('#stopLocal3d')
+    if (!el) return
+    if (info.ok) {
+      el.textContent = `本地 3D 服务运行中（PID ${info.pid}，状态：${info.busy ? '建模中' : '空闲'}）`
+      stopBtn.hidden = false
+      stopBtn.onclick = async () => {
+        try {
+          await shutdownLocal3dServer()
+          el.textContent = '本地 3D 服务已安全关闭'
+          stopBtn.hidden = true
+          toast('本地 3D 服务已关闭')
+        } catch {
+          toast('关闭服务失败，请检查权限或使用停止脚本')
+        }
+      }
+    } else {
+      el.textContent = '本地 3D 服务未启动（双击「启动mythings.cmd」即可启用）'
+    }
+  })
+}

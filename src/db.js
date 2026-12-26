@@ -1,0 +1,602 @@
+import {
+  DEFAULT_CATS,
+  ITEM_STATUSES,
+  createThumbnailBlob,
+  dataUrlToBlob,
+  defaultSpaces,
+  seedState
+} from './utils'
+
+const DB_NAME = 'mythings-v1'
+const STORE = 'data'
+const ROLLBACK_KEY = 'rollback:last'
+const SYNC_CHANNEL = 'mythings-sync-v1'
+
+let db = null
+let channel = null
+const tabId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const urlCache = new Map() // key -> objectURL
+const syncListeners = new Set()
+
+const VALID_STATUS_KEYS = new Set(ITEM_STATUSES.map(s => s.key))
+
+function reqPromise(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function txDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error || Error('Transaction aborted'))
+    tx.onerror = () => reject(tx.error || Error('Transaction failed'))
+  })
+}
+
+function ensureChannel() {
+  if (channel || typeof BroadcastChannel === 'undefined') return channel
+  try {
+    channel = new BroadcastChannel(SYNC_CHANNEL)
+    channel.onmessage = ({ data }) => {
+      if (!data || data.sender === tabId) return
+      for (const fn of syncListeners) fn(data)
+    }
+  } catch {
+    channel = null
+  }
+  return channel
+}
+
+export function broadcastSync(rev) {
+  const ch = ensureChannel()
+  try {
+    ch?.postMessage({ sender: tabId, rev, at: Date.now() })
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeSync(listener) {
+  ensureChannel()
+  syncListeners.add(listener)
+  return () => syncListeners.delete(listener)
+}
+
+export async function openDatabase() {
+  if (db) return db
+  const request = indexedDB.open(DB_NAME, 1)
+  request.onupgradeneeded = () => {
+    if (!request.result.objectStoreNames.contains(STORE)) {
+      request.result.createObjectStore(STORE)
+    }
+  }
+  db = await reqPromise(request)
+  return db
+}
+
+export function getMediaKey(kind, id) {
+  return `${kind}:${id}`
+}
+
+export function getCachedUrl(kind, id) {
+  return urlCache.get(getMediaKey(kind, id)) || ''
+}
+
+export function setCachedUrl(kind, id, blob) {
+  const key = getMediaKey(kind, id)
+  const prev = urlCache.get(key)
+  if (prev) URL.revokeObjectURL(prev)
+  if (blob instanceof Blob) {
+    const url = URL.createObjectURL(blob)
+    urlCache.set(key, url)
+    return url
+  }
+  urlCache.delete(key)
+  return ''
+}
+
+export function clearItemCachedUrls(id) {
+  for (const kind of ['photo', 'cut', 'thumb', 'extra']) {
+    const key = getMediaKey(kind, id)
+    const prev = urlCache.get(key)
+    if (prev) {
+      URL.revokeObjectURL(prev)
+      urlCache.delete(key)
+    }
+  }
+}
+
+export function clearSpaceCachedUrl(spaceId) {
+  const key = getMediaKey('space-photo', spaceId)
+  const prev = urlCache.get(key)
+  if (prev) {
+    URL.revokeObjectURL(prev)
+    urlCache.delete(key)
+  }
+}
+
+export function clearAllCachedUrls() {
+  for (const url of urlCache.values()) URL.revokeObjectURL(url)
+  urlCache.clear()
+}
+
+export async function getRawRecord(key) {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readonly')
+  return reqPromise(tx.objectStore(STORE).get(key))
+}
+
+export async function putRawRecord(key, value) {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readwrite')
+  tx.objectStore(STORE).put(value, key)
+  await txDone(tx)
+}
+
+export async function hydrateMediaUrls(items, spaces = []) {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readonly')
+  const store = tx.objectStore(STORE)
+  const jobs = []
+  for (const item of items) {
+    if (!item.hasPhoto && !item.hasCut) continue
+    for (const kind of ['thumb', 'cut', 'photo']) {
+      if (kind === 'cut' && !item.hasCut) continue
+      const key = getMediaKey(kind, item.id)
+      if (urlCache.has(key)) continue
+      jobs.push(
+        reqPromise(store.get(key))
+          .then(val => {
+            if (val instanceof Blob) setCachedUrl(kind, item.id, val)
+          })
+          .catch(() => {})
+      )
+    }
+  }
+  for (const sp of spaces) {
+    if (!sp.hasPhoto) continue
+    const key = getMediaKey('space-photo', sp.id)
+    if (urlCache.has(key)) continue
+    jobs.push(
+      reqPromise(store.get(key))
+        .then(val => {
+          if (val instanceof Blob) setCachedUrl('space-photo', sp.id, val)
+        })
+        .catch(() => {})
+    )
+  }
+  await Promise.all(jobs)
+}
+
+export async function ensureMediaUrl(kind, id) {
+  const existing = getCachedUrl(kind, id)
+  if (existing) return existing
+  const blob = await getRawRecord(getMediaKey(kind, id))
+  if (blob instanceof Blob) return setCachedUrl(kind, id, blob)
+  return ''
+}
+
+export function normalizeState(raw) {
+  const categories =
+    Array.isArray(raw.categories) && raw.categories.length
+      ? [...new Set(raw.categories.map(c => String(c).trim()).filter(Boolean))]
+      : [...DEFAULT_CATS]
+  const dueThreshold =
+    Number.isFinite(Number(raw.dueThreshold)) && Number(raw.dueThreshold) > 0
+      ? Math.min(365, Math.max(1, Math.round(Number(raw.dueThreshold))))
+      : 30
+  const spaces =
+    Array.isArray(raw.spaces) && raw.spaces.length
+      ? raw.spaces.map(s => ({
+          id: String(s.id),
+          name: String(s.name || '未命名空间'),
+          icon: String(s.icon || '📦'),
+          parentId: s.parentId ? String(s.parentId) : null,
+          hasPhoto: Boolean(s.hasPhoto),
+          pins: Array.isArray(s.pins)
+            ? s.pins.map(p => ({
+                id: String(p.id),
+                x: Math.max(0, Math.min(1, Number(p.x) || 0.5)),
+                y: Math.max(0, Math.min(1, Number(p.y) || 0.5)),
+                label: String(p.label || ''),
+                childSpaceId: p.childSpaceId ? String(p.childSpaceId) : '',
+                itemId: Number(p.itemId) || 0
+              }))
+            : []
+        }))
+      : defaultSpaces()
+
+  const items = Array.isArray(raw.items)
+    ? raw.items.map(item => ({
+        ...item,
+        finish: item.finish || 'prism',
+        status: VALID_STATUS_KEYS.has(item.status) ? item.status : 'normal',
+        lentTo: String(item.lentTo || ''),
+        returnBy: String(item.returnBy || ''),
+        spaceId: item.spaceId ? String(item.spaceId) : '',
+        locHistory: Array.isArray(item.locHistory) ? item.locHistory.slice(-30) : [],
+        qty: Number.isFinite(Number(item.qty)) && Number(item.qty) > 0 ? Number(item.qty) : 1,
+        price: item.price ?? '',
+        memo: item.memo ?? '',
+        buy: item.buy || '',
+        end: item.end || '',
+        hasPhoto: Boolean(item.hasPhoto || item.photo),
+        hasCut: Boolean(item.hasCut || item.cut),
+        hasExtra: Boolean(item.hasExtra),
+        useCut: Boolean(item.useCut && (item.hasCut || item.cut)),
+        photoRev: Number(item.photoRev) || 0
+      }))
+    : []
+  const notes = Array.isArray(raw.notes) ? raw.notes : []
+  const maxId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0)
+  return {
+    version: 3,
+    rev: Math.max(1, Number(raw.rev) || 1),
+    next: Math.max(Number(raw.next) || 1, maxId + 1),
+    categories,
+    dueThreshold,
+    spaces,
+    items,
+    notes
+  }
+}
+
+export async function loadAndMigrateState() {
+  const database = await openDatabase()
+  const raw = await getRawRecord(1)
+  if (!raw) {
+    const initial = seedState()
+    await putRawRecord(1, initial)
+    return initial
+  }
+
+  let needsMigration = raw.version !== 3
+  const mediaToWrite = []
+  const migratedItems = []
+
+  for (const item of raw.items || []) {
+    const copy = { ...item }
+    if (typeof copy.photo === 'string' && copy.photo.startsWith('data:')) {
+      needsMigration = true
+      const photoBlob = dataUrlToBlob(copy.photo)
+      if (photoBlob) {
+        mediaToWrite.push([getMediaKey('photo', copy.id), photoBlob])
+        const thumbBlob = await createThumbnailBlob(photoBlob).catch(() => null)
+        if (thumbBlob) mediaToWrite.push([getMediaKey('thumb', copy.id), thumbBlob])
+        copy.hasPhoto = true
+      }
+      delete copy.photo
+    } else if ('photo' in copy) {
+      needsMigration = true
+      delete copy.photo
+    }
+
+    if (typeof copy.cut === 'string' && copy.cut.startsWith('data:')) {
+      needsMigration = true
+      const cutBlob = dataUrlToBlob(copy.cut)
+      if (cutBlob) {
+        mediaToWrite.push([getMediaKey('cut', copy.id), cutBlob])
+        copy.hasCut = true
+      }
+      delete copy.cut
+    } else if ('cut' in copy) {
+      needsMigration = true
+      delete copy.cut
+    }
+
+    migratedItems.push(copy)
+  }
+
+  const normalized = normalizeState({ ...raw, items: migratedItems })
+
+  if (needsMigration) {
+    const tx = database.transaction(STORE, 'readwrite')
+    const store = tx.objectStore(STORE)
+    for (const [key, blob] of mediaToWrite) {
+      store.put(blob, key)
+    }
+    store.put(normalized, 1)
+    await txDone(tx)
+    for (const [key, blob] of mediaToWrite) {
+      const [kind, id] = key.split(':')
+      setCachedUrl(kind, Number(id), blob)
+    }
+  }
+
+  await hydrateMediaUrls(normalized.items, normalized.spaces)
+  return normalized
+}
+
+export async function reloadIfChanged(localRev) {
+  const raw = await getRawRecord(1)
+  if (!raw) return null
+  const latest = normalizeState(raw)
+  if (latest.rev <= localRev) return null
+  await hydrateMediaUrls(latest.items, latest.spaces)
+  return latest
+}
+
+/**
+ * Atomic read-modify-write inside a single IndexedDB transaction.
+ * Prevents multi-tab overwrites by reading the latest committed state
+ * directly inside the transaction before applying the synchronous `mutator`.
+ */
+export async function mutateState(mutator, options = {}) {
+  const { mediaChanges = null, spaceMediaChange = null } = options
+  const database = await openDatabase()
+
+  const result = await new Promise((resolve, reject) => {
+    const tx = database.transaction(STORE, 'readwrite')
+    const store = tx.objectStore(STORE)
+    let committedState = null
+    let removedItemIds = []
+    let removedSpaceIds = []
+
+    tx.oncomplete = () => resolve({ state: committedState, removedItemIds, removedSpaceIds })
+    tx.onabort = () => reject(tx.error || Error('Transaction aborted'))
+    tx.onerror = () => reject(tx.error || Error('Transaction failed'))
+
+    const readReq = store.get(1)
+    readReq.onsuccess = () => {
+      try {
+        const latest = readReq.result ? normalizeState(readReq.result) : seedState()
+        const mutated = mutator(latest)
+        const next = normalizeState({ ...mutated, rev: (latest.rev || 0) + 1 })
+
+        for (const oldItem of latest.items) {
+          const updated = next.items.find(x => x.id === oldItem.id)
+          if (!updated) {
+            removedItemIds.push(oldItem.id)
+            store.delete(getMediaKey('photo', oldItem.id))
+            store.delete(getMediaKey('cut', oldItem.id))
+            store.delete(getMediaKey('thumb', oldItem.id))
+            store.delete(getMediaKey('extra', oldItem.id))
+            store.delete(getMediaKey('mesh', oldItem.id))
+          } else if (
+            oldItem.photoRev !== updated.photoRev ||
+            oldItem.hasPhoto !== updated.hasPhoto ||
+            oldItem.hasCut !== updated.hasCut
+          ) {
+            store.delete(getMediaKey('mesh', oldItem.id))
+          }
+        }
+
+        for (const oldSpace of latest.spaces) {
+          if (!next.spaces.some(s => s.id === oldSpace.id)) {
+            removedSpaceIds.push(oldSpace.id)
+            store.delete(getMediaKey('space-photo', oldSpace.id))
+          }
+        }
+
+        if (mediaChanges && mediaChanges.id != null) {
+          const { id, photo, cut, thumb, extra } = mediaChanges
+          if (photo === null) store.delete(getMediaKey('photo', id))
+          else if (photo instanceof Blob) store.put(photo, getMediaKey('photo', id))
+
+          if (cut === null) store.delete(getMediaKey('cut', id))
+          else if (cut instanceof Blob) store.put(cut, getMediaKey('cut', id))
+
+          if (thumb === null) store.delete(getMediaKey('thumb', id))
+          else if (thumb instanceof Blob) store.put(thumb, getMediaKey('thumb', id))
+
+          if (extra === null) store.delete(getMediaKey('extra', id))
+          else if (extra instanceof Blob) store.put(extra, getMediaKey('extra', id))
+        }
+
+        if (spaceMediaChange && spaceMediaChange.spaceId) {
+          const { spaceId, photo } = spaceMediaChange
+          if (photo === null) store.delete(getMediaKey('space-photo', spaceId))
+          else if (photo instanceof Blob) store.put(photo, getMediaKey('space-photo', spaceId))
+        }
+
+        store.put(next, 1)
+        committedState = next
+      } catch (err) {
+        tx.abort()
+        reject(err)
+      }
+    }
+  })
+
+  for (const id of result.removedItemIds) clearItemCachedUrls(id)
+  for (const sid of result.removedSpaceIds) clearSpaceCachedUrl(sid)
+
+  if (mediaChanges && mediaChanges.id != null) {
+    const { id, photo, cut, thumb, extra } = mediaChanges
+    if (photo !== undefined) setCachedUrl('photo', id, photo)
+    if (cut !== undefined) setCachedUrl('cut', id, cut)
+    if (thumb !== undefined) setCachedUrl('thumb', id, thumb)
+    if (extra !== undefined) setCachedUrl('extra', id, extra)
+  }
+
+  if (spaceMediaChange && spaceMediaChange.spaceId) {
+    const { spaceId, photo } = spaceMediaChange
+    if (photo !== undefined) setCachedUrl('space-photo', spaceId, photo)
+  }
+
+  await hydrateMediaUrls(result.state.items, result.state.spaces)
+  broadcastSync(result.state.rev)
+  return result.state
+}
+
+export async function snapshotItemBundle(id) {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readonly')
+  const store = tx.objectStore(STORE)
+  const [photo, cut, thumb, extra, mesh] = await Promise.all([
+    reqPromise(store.get(getMediaKey('photo', id))),
+    reqPromise(store.get(getMediaKey('cut', id))),
+    reqPromise(store.get(getMediaKey('thumb', id))),
+    reqPromise(store.get(getMediaKey('extra', id))),
+    reqPromise(store.get(getMediaKey('mesh', id)))
+  ])
+  return { photo, cut, thumb, extra, mesh }
+}
+
+export async function restoreItemsWithBundles(itemsToRestore, noteLinkMap, bundles) {
+  const database = await openDatabase()
+  const committed = await new Promise((resolve, reject) => {
+    const tx = database.transaction(STORE, 'readwrite')
+    const store = tx.objectStore(STORE)
+    let nextState = null
+    tx.oncomplete = () => resolve(nextState)
+    tx.onabort = () => reject(tx.error || Error('Restore aborted'))
+    tx.onerror = () => reject(tx.error || Error('Restore failed'))
+
+    const readReq = store.get(1)
+    readReq.onsuccess = () => {
+      const latest = readReq.result ? normalizeState(readReq.result) : seedState()
+      const existingIds = new Set(latest.items.map(i => i.id))
+      const restored = itemsToRestore.filter(i => !existingIds.has(i.id))
+      const notes = latest.notes.map(n =>
+        noteLinkMap.has(n.id) && n.link === 0 ? { ...n, link: noteLinkMap.get(n.id) } : n
+      )
+      nextState = normalizeState({
+        ...latest,
+        rev: (latest.rev || 0) + 1,
+        items: [...restored, ...latest.items],
+        notes
+      })
+      for (const [id, bundle] of bundles) {
+        if (bundle.photo instanceof Blob) store.put(bundle.photo, getMediaKey('photo', id))
+        if (bundle.cut instanceof Blob) store.put(bundle.cut, getMediaKey('cut', id))
+        if (bundle.thumb instanceof Blob) store.put(bundle.thumb, getMediaKey('thumb', id))
+        if (bundle.extra instanceof Blob) store.put(bundle.extra, getMediaKey('extra', id))
+        if (bundle.mesh instanceof ArrayBuffer) store.put(bundle.mesh, getMediaKey('mesh', id))
+      }
+      store.put(nextState, 1)
+    }
+  })
+
+  for (const [id, bundle] of bundles) {
+    if (bundle.photo instanceof Blob) setCachedUrl('photo', id, bundle.photo)
+    if (bundle.cut instanceof Blob) setCachedUrl('cut', id, bundle.cut)
+    if (bundle.thumb instanceof Blob) setCachedUrl('thumb', id, bundle.thumb)
+    if (bundle.extra instanceof Blob) setCachedUrl('extra', id, bundle.extra)
+  }
+  broadcastSync(committed.rev)
+  return committed
+}
+
+export async function cachedMesh(id) {
+  return getRawRecord(getMediaKey('mesh', id))
+}
+
+export async function saveMeshIfCurrent(item, bytes) {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readwrite')
+  const store = tx.objectStore(STORE)
+  const currentState = await reqPromise(store.get(1))
+  const current = currentState?.items?.find(x => x.id === item.id)
+  if (!current || current.photoRev !== item.photoRev || !current.hasPhoto) {
+    tx.abort()
+    throw Error('照片已更换或物品已删除')
+  }
+  store.put(bytes, getMediaKey('mesh', item.id))
+  await txDone(tx)
+}
+
+export async function getStorageStats() {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readonly')
+  const store = tx.objectStore(STORE)
+  const keys = await reqPromise(store.getAllKeys())
+  let photoBytes = 0
+  let photoCount = 0
+  let meshBytes = 0
+  let meshCount = 0
+  for (const key of keys) {
+    if (typeof key !== 'string' || key === ROLLBACK_KEY) continue
+    const val = await reqPromise(store.get(key))
+    if (key.startsWith('mesh:') && val instanceof ArrayBuffer) {
+      meshCount++
+      meshBytes += val.byteLength
+    } else if (val instanceof Blob) {
+      photoCount++
+      photoBytes += val.size
+    }
+  }
+  return { photoCount, photoBytes, meshCount, meshBytes }
+}
+
+export async function clearAllMeshes() {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readwrite')
+  const store = tx.objectStore(STORE)
+  const keys = await reqPromise(store.getAllKeys())
+  let removed = 0
+  for (const key of keys) {
+    if (typeof key === 'string' && key.startsWith('mesh:')) {
+      store.delete(key)
+      removed++
+    }
+  }
+  await txDone(tx)
+  return removed
+}
+
+async function captureDatabaseSnapshot() {
+  const database = await openDatabase()
+  const tx = database.transaction(STORE, 'readonly')
+  const store = tx.objectStore(STORE)
+  const keys = await reqPromise(store.getAllKeys())
+  const media = []
+  let state = null
+  for (const key of keys) {
+    if (key === ROLLBACK_KEY) continue
+    const val = await reqPromise(store.get(key))
+    if (key === 1) state = val
+    else if (typeof key === 'string') media.push([key, val])
+  }
+  return {
+    savedAt: new Date().toISOString(),
+    state,
+    media
+  }
+}
+
+export async function getRollbackInfo() {
+  const snap = await getRawRecord(ROLLBACK_KEY)
+  if (!snap || !snap.state) return null
+  return {
+    savedAt: snap.savedAt,
+    itemCount: snap.state.items?.length || 0,
+    noteCount: snap.state.notes?.length || 0
+  }
+}
+
+export async function replaceEntireDatabase(nextState, mediaEntries, { saveRollback = true } = {}) {
+  const rollbackSnap = saveRollback ? await captureDatabaseSnapshot() : null
+  const database = await openDatabase()
+  const currentRaw = await getRawRecord(1)
+  const nextRev = Math.max(Number(currentRaw?.rev) || 1, Number(nextState.rev) || 1) + 1
+  const cleanState = normalizeState({ ...nextState, rev: nextRev })
+
+  const tx = database.transaction(STORE, 'readwrite')
+  const store = tx.objectStore(STORE)
+  const existingKeys = await reqPromise(store.getAllKeys())
+  for (const key of existingKeys) {
+    if (key !== ROLLBACK_KEY) store.delete(key)
+  }
+  if (rollbackSnap && rollbackSnap.state) {
+    store.put(rollbackSnap, ROLLBACK_KEY)
+  }
+  for (const [key, value] of mediaEntries) {
+    store.put(value, key)
+  }
+  store.put(cleanState, 1)
+  await txDone(tx)
+
+  clearAllCachedUrls()
+  await hydrateMediaUrls(cleanState.items, cleanState.spaces)
+  broadcastSync(cleanState.rev)
+  return cleanState
+}
+
+export async function restoreFromRollback() {
+  const snap = await getRawRecord(ROLLBACK_KEY)
+  if (!snap || !snap.state) throw Error('没有可回滚的自动备份')
+  return replaceEntireDatabase(snap.state, snap.media || [], { saveRollback: false })
+}

@@ -1,29 +1,42 @@
 {
   "name": "mythings",
-  "version": "1.0.0",
-  "description": "",
+  "version": "1.3.0",
+  "description": "Local-first 3D collectible inventory cards with offline AI recognition, OCR, and TripoSR 3D reconstruction.",
   "main": "main.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "test": "node test.cjs",
     "build": "esbuild main.js --bundle --minify --outfile=app.js",
     "preview-models": "esbuild preview.js --bundle --outfile=render.js && node render.cjs",
+    "setup:ai": "node ai/setup.cjs",
     "build:ai": "node ai/build.cjs && node ai/build-text.cjs",
+    "test:unit": "node --test unit-test.cjs",
+    "test": "node test.cjs",
     "test:ai": "node ai-test.cjs",
     "test:label": "node label-test.cjs",
-    "test:3d": "node model-test.cjs"
+    "test:features": "node features-test.cjs",
+    "test:3d": "node model-test.cjs",
+    "test:all": "npm run test:unit && npm test && npm run test:features && npm run test:ai && npm run test:label"
   },
-  "keywords": [],
+  "keywords": [
+    "inventory",
+    "3d",
+    "offline-ai",
+    "triposr",
+    "threejs"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",
-    "esbuild": "^0.25.10",
     "onnxruntime-web": "^1.20.1",
     "tesseract.js": "^6.0.1",
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "esbuild": "^0.25.10",
     "playwright-core": "^1.66.0"
   }
 }

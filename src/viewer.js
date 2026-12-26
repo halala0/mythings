@@ -1,0 +1,413 @@
+import { model, reconstructed } from '../models'
+import { cachedMesh, ensureMediaUrl, getCachedUrl } from './db'
+import { cancelLocal3dJob, describeStage, generateMeshForItem } from './local3d'
+import {
+  COLORS,
+  FINISH_KEYS,
+  FINISH_NAMES,
+  days,
+  due,
+  esc,
+  getEffectiveStatus,
+  getStatusMeta,
+  icon,
+  sanitizeFilename
+} from './utils'
+
+let generating = null
+
+export function itemTheme(a) {
+  const [c, d] = (COLORS[a.k] || COLORS[0]).split(' ')
+  return `--c:#${c};--d:#${d}`
+}
+
+export function itemImageSrc(a, preferFull = false) {
+  if (a.hasPhoto) {
+    if (a.useCut && a.hasCut) {
+      const cutUrl = getCachedUrl('cut', a.id)
+      if (cutUrl) return cutUrl
+    }
+    if (!preferFull) {
+      const thumbUrl = getCachedUrl('thumb', a.id)
+      if (thumbUrl) return thumbUrl
+    }
+    const photoUrl = getCachedUrl('photo', a.id)
+    if (photoUrl) return photoUrl
+  }
+  return `${a.k ?? 0}.png`
+}
+
+export function renderArt(a, { preferFull = false, dueThreshold = 30 } = {}) {
+  const cls = a.hasPhoto ? (a.useCut && a.hasCut ? 'photo cut' : 'photo') : ''
+  const rawStatus = a.status || 'normal'
+  const showDue = rawStatus !== 'used' && rawStatus !== 'archived' && a.end && days(a.end) <= dueThreshold
+  const statusMeta = getStatusMeta(rawStatus)
+  const statusPill =
+    rawStatus !== 'normal'
+      ? `<span class="statusPill status-${rawStatus}">${statusMeta.badge} ${
+          rawStatus === 'lent' && a.lentTo ? `借给 ${esc(a.lentTo)}` : statusMeta.label
+        }</span>`
+      : ''
+  return `<div class="art"><img alt="" class="${cls}" src="${itemImageSrc(a, preferFull)}">${statusPill}${
+    showDue ? `<span class="badge">${due(a.end)}</span>` : ''
+  }</div>`
+}
+
+export function bindShine(el, motion, allowTouch = false) {
+  el.onpointermove = e => {
+    if (motion.matches || (!allowTouch && e.pointerType === 'touch')) return
+    const r = el.getBoundingClientRect()
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+    const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
+    const tilt = allowTouch ? 9 : 14
+    for (const [key, val] of Object.entries({
+      x: x * 100 + '%',
+      y: y * 100 + '%',
+      rx: (0.5 - y) * tilt + 'deg',
+      ry: (x - 0.5) * tilt + 'deg',
+      angle: 110 + x * 35 + 'deg'
+    })) {
+      el.style.setProperty('--' + key, val)
+    }
+  }
+  el.onpointerleave = el.onpointercancel = () => {
+    for (const k of ['rx', 'ry', 'x', 'y', 'angle']) el.style.removeProperty('--' + k)
+  }
+  el.onpointerup = e => {
+    if (e.pointerType === 'touch') el.onpointerleave()
+  }
+}
+
+export function openCardViewer(a, ctx) {
+  const { modal, state, motion, openModal, toast, onEdit, onBind, onRemove } = ctx
+  const serial = String(a.id).padStart(4, '0')
+  const notes = state.notes.filter(n => n.link === a.id)
+  const number = `<div class="serial"><b>✦</b> #${serial}</div>`
+  const finishIdx = Math.max(0, FINISH_KEYS.indexOf(a.finish || 'prism'))
+  const eff = getEffectiveStatus(a, state.dueThreshold || 30)
+  const rawMeta = getStatusMeta(a.status || 'normal')
+
+  let statusText = `${eff.badge} ${eff.label}`
+  if (a.status === 'lent') {
+    const parts = [a.lentTo ? `借给 ${a.lentTo}` : '已借出']
+    if (a.returnBy) parts.push(`预计 ${a.returnBy} 归还`)
+    statusText = `${rawMeta.badge} ${parts.join(' · ')}`
+  }
+
+  const fields = [
+    ['状态', statusText],
+    ['存放位置', a.loc],
+    ['分类', a.cat],
+    ['购买日期', a.buy || '未填写'],
+    ['到期日期', a.end ? `${a.end} · ${due(a.end)}` : '未设置']
+  ]
+  if (a.qty && Number(a.qty) > 1) fields.push(['数量', `${a.qty}`])
+  if (a.price !== '' && a.price != null) fields.push(['购入价格', `¥${a.price}`])
+  if (a.memo) fields.push(['备注', a.memo])
+
+  const history = Array.isArray(a.locHistory) ? [...a.locHistory].reverse() : []
+
+  openModal(
+    '收藏卡',
+    `
+    <div class="tilt ${a.finish || 'prism'}" style="${itemTheme(a)}">
+      <div class="turn">
+        <section class="side front" aria-label="卡片正面">
+          <div class="face">
+            <div class="row between">${number}<span class="stamp">mythings</span></div>
+            ${renderArt(a, { preferFull: true, dueThreshold: state.dueThreshold })}
+            <div class="caption"><h2>${esc(a.name)}</h2><span class="loc">${icon(6)}${esc(a.loc)}</span></div>
+            <div class="row between edition"><span>${esc(a.cat)}</span><span>✧　${FINISH_NAMES[finishIdx]}　✧</span></div>
+          </div>
+        </section>
+        <section class="side back" aria-label="卡片背面" inert>
+          <div class="face">
+            <div class="row between">${number}<span class="stamp">mythings</span></div>
+            <div class="records">
+              <h2>${esc(a.name)}</h2>
+              ${fields.map(([label, value]) => `<div class="field"><span>${label}</span><b>${esc(value)}</b></div>`).join('')}
+              ${a.hasExtra ? '<div class="extraWrap"><img id="extraPreview" alt="附件照片"></div>' : ''}
+              ${
+                history.length
+                  ? `<details class="locHistoryBox">
+                      <summary>位置变更历史 · ${history.length}</summary>
+                      <ul class="historyList">
+                        ${history
+                          .map(
+                            h =>
+                              `<li><span>${esc(h.from)} → <b>${esc(h.to)}</b></span><small>${esc(
+                                (h.at || '').slice(0, 16).replace('T', ' ')
+                              )}</small></li>`
+                          )
+                          .join('')}
+                      </ul>
+                    </details>`
+                  : ''
+              }
+              <h4>关联备忘 · ${notes.length}</h4>
+              ${notes.map(n => `<button class="task" data-note="${n.id}">${n.done ? '✓' : '○'} ${esc(n.text)}</button>`).join('')}
+            </div>
+            <div class="row between actions">
+              <button id="edit">编辑物品</button>
+              <button id="bind">关联备忘</button>
+              <button class="danger" id="remove">删除</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="hint">${a.hasPhoto ? '照片卡 · 点击照片翻面' : '拖动旋转模型 · 滚轮缩放 · 轻点翻面'}</div>
+    <div class="viewerButtons">
+      <button id="flip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 13a9 9 0 0 1 16-7l2 3m0-6v6h-6M21 11a9 9 0 0 1-16 7l-2-3m0 6v-6h6"/></svg><span>翻面查看详情</span></button>
+      <div id="viewTools" hidden>
+        <button type="button" id="zoomOut" aria-label="缩小" title="缩小">－</button>
+        <button type="button" id="zoomIn" aria-label="放大" title="放大">＋</button>
+        <button type="button" id="resetView" title="重置视角">重置</button>
+      </div>
+      ${
+        a.hasPhoto
+          ? '<div id="modelBar"><button id="build3d" disabled>生成 3D</button><button id="cancel3d" hidden>取消</button><button id="download3d" hidden>下载 GLB</button></div>'
+          : ''
+      }
+    </div>`
+  )
+  modal.classList.add('viewer')
+
+  const tilt = modal.querySelector('.tilt')
+  const front = modal.querySelector('.front')
+  const back = modal.querySelector('.back')
+  const hint = modal.querySelector('.hint')
+  const viewTools = modal.querySelector('#viewTools')
+
+  bindShine(tilt, motion, true)
+
+  if (a.hasExtra) {
+    ensureMediaUrl('extra', a.id).then(url => {
+      const img = modal.querySelector('#extraPreview')
+      if (img && url) img.src = url
+    })
+  }
+
+  modal.querySelector('#edit').onclick = () => onEdit(a)
+  modal.querySelector('#bind').onclick = () => onBind(a)
+  modal.querySelector('#remove').onclick = () => onRemove(a)
+
+  let dragged = false
+  function flip() {
+    const reversed = tilt.classList.toggle('reversed')
+    front.inert = reversed
+    back.inert = !reversed
+    modal.querySelector('#flip span').textContent = reversed ? '翻回正面' : '翻面查看详情'
+    hint.style.visibility = reversed ? 'hidden' : 'visible'
+  }
+
+  modal.querySelector('#flip').onclick = flip
+  front.addEventListener('pointerdown', () => (dragged = false), true)
+  front.onclick = () => {
+    if (!dragged) flip()
+  }
+
+  function display(view) {
+    const { canvas, rotate, zoom, reset } = view
+    const img = modal.querySelector('.art img')
+    if (img) img.replaceWith(canvas)
+    canvas.tabIndex = 0
+    canvas.setAttribute('aria-label', `${a.name} 3D 视图，可拖动或使用方向键旋转`)
+
+    const pointers = new Map()
+    let lastPos = null
+    let lastPinchDist = 0
+
+    canvas.onpointerdown = e => {
+      canvas.setPointerCapture(e.pointerId)
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (pointers.size === 1) {
+        lastPos = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY }
+      } else if (pointers.size === 2) {
+        dragged = true
+        const [p1, p2] = [...pointers.values()]
+        lastPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+      }
+    }
+
+    canvas.onpointermove = e => {
+      if (!pointers.has(e.pointerId)) return
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (pointers.size === 2) {
+        const [p1, p2] = [...pointers.values()]
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y)
+        if (lastPinchDist > 0 && dist > 0) zoom(dist / lastPinchDist)
+        lastPinchDist = dist
+        return
+      }
+      if (!lastPos) return
+      const totalDist = Math.hypot(e.clientX - lastPos.startX, e.clientY - lastPos.startY)
+      if (totalDist > 5) dragged = true
+      if (dragged) {
+        const dx = e.clientX - lastPos.x
+        const dy = e.clientY - lastPos.y
+        rotate(dx * 0.015, dy * 0.015)
+        lastPos.x = e.clientX
+        lastPos.y = e.clientY
+      }
+    }
+
+    const endPointer = e => {
+      pointers.delete(e.pointerId)
+      if (pointers.size < 2) lastPinchDist = 0
+      if (pointers.size === 0) lastPos = null
+    }
+    canvas.onpointerup = endPointer
+    canvas.onpointercancel = endPointer
+
+    canvas.onwheel = e => {
+      e.preventDefault()
+      zoom(e.deltaY < 0 ? 1.12 : 0.89)
+    }
+
+    canvas.onkeydown = e => {
+      const step = 0.18
+      if (e.key === 'ArrowLeft') { e.preventDefault(); rotate(-step, 0) }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); rotate(step, 0) }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); rotate(0, -step) }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); rotate(0, step) }
+      else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoom(1.15) }
+      else if (e.key === '-') { e.preventDefault(); zoom(0.87) }
+      else if (e.key === '0') { e.preventDefault(); reset() }
+    }
+
+    viewTools.hidden = false
+    modal.querySelector('#zoomIn').onclick = () => zoom(1.18)
+    modal.querySelector('#zoomOut').onclick = () => zoom(0.84)
+    modal.querySelector('#resetView').onclick = () => reset()
+  }
+
+  function bindPhotoControls() {
+    const panel = modal.querySelector('#modelBar')
+    const button = modal.querySelector('#build3d')
+    const cancelBtn = modal.querySelector('#cancel3d')
+    const download = modal.querySelector('#download3d')
+    let mesh = null
+    let showing = false
+
+    const active = () => modal.open && panel.isConnected
+
+    function message(text) {
+      hint.textContent = text
+      button.disabled = false
+      button.textContent = mesh ? (showing ? '查看照片' : '查看 3D') : '生成 3D'
+      cancelBtn.hidden = true
+      download.hidden = !mesh
+    }
+
+    async function showMesh() {
+      if (!active()) return
+      try {
+        const view = await reconstructed(mesh)
+        if (!active()) return
+        display(view)
+        showing = true
+        message('拖动旋转 · 滚轮缩放 · 背面由 AI 推测')
+      } catch {
+        message('当前设备无法预览，可下载模型')
+      }
+    }
+
+    async function watch(jobInfo) {
+      button.disabled = true
+      button.textContent = '生成中…'
+      cancelBtn.hidden = false
+      hint.textContent = jobInfo.stageText || '正在本机建模，可关闭卡片，保持页面打开'
+      jobInfo.onStage = text => {
+        if (active()) hint.textContent = text
+      }
+      try {
+        mesh = await jobInfo.job
+        await showMesh()
+        if (!active()) toast('3D 模型已保存，重新打开卡片即可查看')
+      } catch (e) {
+        const text =
+          e instanceof TypeError || e.message === '启动服务'
+            ? '请双击项目中的「启动mythings.cmd」后重试'
+            : e.message
+        if (active()) message(text)
+        else toast(text)
+      }
+    }
+
+    cancelBtn.onclick = async () => {
+      if (!generating || generating.id !== a.id) return
+      cancelBtn.disabled = true
+      hint.textContent = '正在取消建模…'
+      generating.controller?.abort()
+      await cancelLocal3dJob().catch(() => {})
+      cancelBtn.disabled = false
+    }
+
+    button.onclick = () => {
+      if (showing) {
+        modal.querySelector('.art').outerHTML = renderArt(a, {
+          preferFull: true,
+          dueThreshold: state.dueThreshold
+        })
+        viewTools.hidden = true
+        showing = false
+        message('照片卡 · 点击照片翻面')
+        return
+      }
+      if (mesh) return showMesh()
+      if (generating) {
+        message('请等待上一件物品生成完成')
+        return
+      }
+      const controller = new AbortController()
+      const jobInfo = { id: a.id, controller, stageText: '', onStage: null }
+      jobInfo.job = generateMeshForItem(a, {
+        signal: controller.signal,
+        onProgress: (stage, elapsed) => {
+          const text = describeStage(stage, elapsed)
+          jobInfo.stageText = text
+          jobInfo.onStage?.(text)
+        }
+      }).finally(() => {
+        if (generating === jobInfo) generating = null
+      })
+      generating = jobInfo
+      watch(jobInfo)
+    }
+
+    download.onclick = () => {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([mesh], { type: 'model/gltf-binary' }))
+      link.download = sanitizeFilename(a.name, `item-${a.id}`) + '.glb'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    }
+
+    if (generating?.id === a.id) {
+      watch(generating)
+    } else {
+      cachedMesh(a.id)
+        .then(bytes => {
+          if (!active()) return
+          if (bytes) {
+            mesh = bytes
+            showMesh()
+          } else {
+            message(a.hasCut ? '使用抠图在本机建模 · 背面由 AI 推测' : '建议使用背景干净的单件物品照片')
+          }
+        })
+        .catch(() => message('无法读取模型缓存'))
+    }
+  }
+
+  if (a.hasPhoto) {
+    bindPhotoControls()
+  } else {
+    try {
+      display(model(a.k))
+    } catch {
+      hint.textContent = '静态预览 · 轻点翻面'
+    }
+  }
+}

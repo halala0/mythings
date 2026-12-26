@@ -1,52 +1,324 @@
-"""Loopback-only, single-job bridge between the file-based UI and TripoSR."""
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+"""Loopback-only static & single-job TripoSR server for mythings."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import sys, subprocess, threading, secrets
+import atexit
+import datetime
+import json
+import mimetypes
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import unquote, urlparse
 
-ROOT=Path(__file__).resolve().parent
-HOST='127.0.0.1'
-PORT=47831
-TOKEN=secrets.token_hex(32)
-busy=threading.Lock()
+ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = ROOT.parent.resolve()
+HOST = '127.0.0.1'
+PORT = int(os.environ.get('MYTHINGS_PORT', '47831'))
+TOKEN = secrets.token_hex(32)
+MAX_LOG_BYTES = 2 * 1024 * 1024
+
+ALLOWED_ORIGINS = {
+    'null',
+    f'http://{HOST}:{PORT}',
+    f'http://localhost:{PORT}',
+}
+
+BLOCKED_PREFIXES = (
+    '.git',
+    'node_modules',
+    'local3d/deps',
+    'local3d/TripoSR-main',
+    'local3d/tsr',
+    '__pycache__',
+)
+
+BLOCKED_SUFFIXES = ('.ckpt', '.zip', '.log', '.part', '.py', '.cmd', '.cjs')
+
+busy = threading.Lock()
+state_lock = threading.Lock()
+job_state = {
+    'busy': False,
+    'stage': 'idle',
+    'started': 0.0,
+    'proc': None,
+    'cancelled': False,
+}
+
+
+def resolve_python_executable():
+    exe = Path(sys.executable)
+    if sys.platform == 'win32' and exe.name.lower() == 'pythonw.exe':
+        candidate = exe.with_name('python.exe')
+        if candidate.exists():
+            return str(candidate)
+    return str(exe)
+
+
+def append_log(message):
+    log_path = ROOT / 'engine.log'
+    try:
+        if log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES:
+            backup = ROOT / 'engine.log.old'
+            if backup.exists():
+                backup.unlink()
+            log_path.rename(backup)
+        stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        with open(log_path, 'a', encoding='utf-8', errors='replace') as f:
+            f.write(f'[{stamp}] {message.rstrip()}\n')
+    except OSError:
+        pass
+
+
+def resolve_static_path(request_path):
+    parsed = urlparse(request_path)
+    rel = unquote(parsed.path).lstrip('/')
+    if not rel:
+        rel = 'index.html'
+    norm = rel.replace('\\', '/')
+    if '..' in norm.split('/'):
+        return None
+    for prefix in BLOCKED_PREFIXES:
+        if norm == prefix or norm.startswith(prefix + '/'):
+            return None
+    if norm.lower().endswith(BLOCKED_SUFFIXES):
+        return None
+    target = (PROJECT_ROOT / norm).resolve()
+    try:
+        target.relative_to(PROJECT_ROOT)
+    except ValueError:
+        return None
+    if not target.is_file():
+        return None
+    return target
+
+
+def cleanup_session():
+    session_file = ROOT / 'session.js'
+    try:
+        if session_file.exists():
+            session_file.unlink()
+    except OSError:
+        pass
+
 
 class Handler(BaseHTTPRequestHandler):
-    timeout=20
-    def log_message(self,*args): pass
-    def allowed(self):
-        return (self.path=='/generate' and self.headers.get('Host')==f'{HOST}:{PORT}'
-                and self.headers.get('Origin')=='null')
-    def reply(self,status,body=b''):
-        self.send_response(status)
-        self.send_header('Access-Control-Allow-Origin','null')
-        self.send_header('Access-Control-Allow-Headers','X-Mythings, Content-Type')
-        self.send_header('Access-Control-Allow-Methods','POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Private-Network','true')
-        self.send_header('Cache-Control','no-store')
-        self.send_header('Content-Type','model/gltf-binary')
-        self.send_header('Content-Length',str(len(body)))
-        self.end_headers()
-        if body:self.wfile.write(body)
-    def do_OPTIONS(self):
-        self.reply(204 if self.allowed() else 403)
-    def do_POST(self):
-        if not self.allowed() or not secrets.compare_digest(self.headers.get('X-Mythings',''),TOKEN):
-            return self.reply(403)
-        length=self.headers.get('Content-Length','')
-        if not length.isdecimal() or not 0<int(length)<=12*1024*1024:return self.reply(413)
-        if not busy.acquire(False):return self.reply(409)
-        try:
-            raw=self.rfile.read(int(length))
-            if not raw.startswith((b'RIFF',b'\x89PNG',b'\xff\xd8')):return self.reply(400)
-            with open(ROOT/'engine.log','ab') as log:
-                result=subprocess.run([str(Path(sys.executable).with_name('python.exe')),str(ROOT/'generate.py')],
-                    input=raw,stdout=subprocess.PIPE,stderr=log,timeout=240,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
-            if result.returncode or not result.stdout.startswith(b'glTF'):return self.reply(500)
-            self.reply(200,result.stdout)
-        except subprocess.TimeoutExpired:self.reply(504)
-        finally:busy.release()
+    timeout = 30
 
-if __name__=='__main__':
-    with ThreadingHTTPServer((HOST,PORT),Handler) as server:
-        (ROOT/'session.js').write_text('window.localModelKey="'+TOKEN+'"','utf8')
-        server.serve_forever()
+    def log_message(self, *args):
+        pass
+
+    def _cors_origin(self):
+        origin = self.headers.get('Origin')
+        if origin in ALLOWED_ORIGINS:
+            return origin
+        return None
+
+    def _host_allowed(self):
+        host = self.headers.get('Host', '')
+        return host in (f'{HOST}:{PORT}', f'localhost:{PORT}')
+
+    def _api_origin_allowed(self):
+        origin = self.headers.get('Origin')
+        return self._host_allowed() and (origin is None or origin in ALLOWED_ORIGINS)
+
+    def _has_valid_token(self):
+        return secrets.compare_digest(self.headers.get('X-Mythings', ''), TOKEN)
+
+    def reply(self, status, body=b'', content_type='application/octet-stream', extra_headers=None):
+        self.send_response(status)
+        origin = self._cors_origin()
+        if origin is not None:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+        self.send_header('Access-Control-Allow-Headers', 'X-Mythings, Content-Type')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def reply_json(self, status, payload):
+        data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.reply(status, data, 'application/json; charset=utf-8')
+
+    def do_OPTIONS(self):
+        if self._api_origin_allowed() and self.path in ('/generate', '/cancel', '/shutdown', '/health', '/status'):
+            self.reply(204)
+        else:
+            self.reply(403)
+
+    def do_GET(self):
+        if not self._host_allowed():
+            return self.reply(403)
+
+        path = urlparse(self.path).path
+        if path in ('/health', '/status'):
+            with state_lock:
+                elapsed = round(time.time() - job_state['started'], 1) if job_state['busy'] else 0.0
+                payload = {
+                    'ok': True,
+                    'busy': job_state['busy'],
+                    'stage': job_state['stage'],
+                    'elapsed': elapsed,
+                    'pid': os.getpid(),
+                }
+            return self.reply_json(200, payload)
+
+        target = resolve_static_path(self.path)
+        if not target:
+            return self.reply(404, b'Not Found', 'text/plain; charset=utf-8')
+
+        ctype, _ = mimetypes.guess_type(str(target))
+        if target.suffix == '.js':
+            ctype = 'text/javascript; charset=utf-8'
+        elif target.suffix == '.css':
+            ctype = 'text/css; charset=utf-8'
+        elif target.suffix == '.html':
+            ctype = 'text/html; charset=utf-8'
+        elif not ctype:
+            ctype = 'application/octet-stream'
+
+        try:
+            data = target.read_bytes()
+        except OSError:
+            return self.reply(500)
+        self.reply(200, data, ctype)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if not self._api_origin_allowed() or not self._has_valid_token():
+            return self.reply(403)
+
+        if path == '/cancel':
+            with state_lock:
+                proc = job_state['proc']
+                if proc and proc.poll() is None:
+                    job_state['cancelled'] = True
+                    job_state['stage'] = 'cancelling'
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    return self.reply_json(200, {'cancelled': True})
+            return self.reply_json(200, {'cancelled': False})
+
+        if path == '/shutdown':
+            self.reply_json(200, {'ok': True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+
+        if path != '/generate':
+            return self.reply(404)
+
+        length = self.headers.get('Content-Length', '')
+        if not length.isdecimal() or not 0 < int(length) <= 12 * 1024 * 1024:
+            return self.reply(413)
+        if not busy.acquire(False):
+            return self.reply(409)
+
+        try:
+            raw = self.rfile.read(int(length))
+            if not raw.startswith((b'RIFF', b'\x89PNG', b'\xff\xd8')):
+                return self.reply(400)
+
+            kwargs = {}
+            if sys.platform == 'win32':
+                kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+
+            proc = subprocess.Popen(
+                [resolve_python_executable(), str(ROOT / 'generate.py')],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                **kwargs,
+            )
+
+            with state_lock:
+                job_state['busy'] = True
+                job_state['stage'] = 'starting'
+                job_state['started'] = time.time()
+                job_state['proc'] = proc
+                job_state['cancelled'] = False
+
+            def read_stderr():
+                for raw_line in iter(proc.stderr.readline, b''):
+                    line = raw_line.decode('utf-8', errors='replace').strip()
+                    if not line:
+                        continue
+                    if line.startswith('[stage] '):
+                        with state_lock:
+                            job_state['stage'] = line[len('[stage] '):].strip()
+                    append_log(line)
+
+            stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+            stderr_thread.start()
+
+            try:
+                proc.stdin.write(raw)
+                proc.stdin.close()
+            except OSError:
+                pass
+
+            stdout_chunks = []
+
+            def read_stdout():
+                stdout_chunks.append(proc.stdout.read())
+
+            stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+            stdout_thread.start()
+
+            try:
+                proc.wait(timeout=240)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                append_log('ERROR: TripoSR generation timed out after 240s')
+                return self.reply(504)
+
+            stderr_thread.join(timeout=2)
+            stdout_thread.join(timeout=2)
+            out_bytes = b''.join(stdout_chunks)
+
+            with state_lock:
+                was_cancelled = job_state['cancelled']
+
+            if was_cancelled:
+                return self.reply(499)
+            if proc.returncode or not out_bytes.startswith(b'glTF'):
+                return self.reply(500)
+            self.reply(200, out_bytes, 'model/gltf-binary')
+        finally:
+            with state_lock:
+                job_state['busy'] = False
+                job_state['stage'] = 'idle'
+                job_state['started'] = 0.0
+                job_state['proc'] = None
+                job_state['cancelled'] = False
+            busy.release()
+
+
+def run_server():
+    atexit.register(cleanup_session)
+    with ThreadingHTTPServer((HOST, PORT), Handler) as server:
+        (ROOT / 'session.js').write_text(f'window.localModelKey="{TOKEN}"\n', 'utf-8')
+        append_log(f'mythings local3d server started on http://{HOST}:{PORT}')
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            cleanup_session()
+            append_log('mythings local3d server stopped')
+
+
+if __name__ == '__main__':
+    run_server()
